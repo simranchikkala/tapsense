@@ -42,6 +42,13 @@ android {
             )
         }
     }
+
+    
+    compileOptions {
+          isCoreLibraryDesugaringEnabled = true
+          sourceCompatibility = JavaVersion.VERSION_17   // keep whatever you have
+          targetCompatibility = JavaVersion.VERSION_17   // keep whatever you have
+    }
 }
 
 kotlin {
@@ -56,4 +63,5 @@ flutter {
 
 dependencies {
     implementation("com.google.android.play:core:1.10.3")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }

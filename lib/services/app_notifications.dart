@@ -17,6 +17,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'debug_log.dart';
 import 'fcm_service.dart';
+import 'local_notifications.dart';
 
 class AppNotifications {
   AppNotifications._();
@@ -24,13 +25,25 @@ class AppNotifications {
   /// Increments whenever a notification is added (listen to refresh lists/badges).
   static final ValueNotifier<int> changes = ValueNotifier<int>(0);
 
+  /// [route]: where tapping the phone notification goes (when the app is in
+  /// the background a system notification is shown instead of the banner).
   static Future<void> notify(
     String title, {
     String body = '',
     bool showBanner = true,
+    String? route,
   }) async {
     dlog('NOTIF', body.isEmpty ? title : '$title — $body');
-    if (showBanner) FcmService.showBanner(title, body: body);
+    if (LocalNotifications.appInBackground) {
+      await LocalNotifications.show(title, body, route: route ?? '/wallet-events');
+    } else if (showBanner) {
+      // A banner problem must never stop saving the notification / buzzing.
+      try {
+        FcmService.showBanner(title, body: body);
+      } catch (e, st) {
+        dlogError('NOTIF', e, st);
+      }
+    }
 
     final uid = Supabase.instance.client.auth.currentUser?.id;
     if (uid == null) return;
@@ -57,6 +70,15 @@ class AppNotifications {
   static Future<void> voiceLogRecorded(String summary) => notify(
         'Voice log recorded',
         body: summary,
+        route: '/voice-review',
+      );
+
+  /// Wallet scan pose + a payment app open → probably a QR payment.
+  static Future<void> qrPaymentDetected(String? appLabel) => notify(
+        'QR payment detected',
+        body: '${appLabel != null ? 'Paid in $appLabel? ' : ''}'
+            'Tap to add details, or hold your wallet button and say the amount.',
+        route: '/voice-review',
       );
 
   /// BudgetService.checkAndNotify already shows its own banner, so this one

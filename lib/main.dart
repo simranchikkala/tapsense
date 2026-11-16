@@ -17,6 +17,8 @@ import 'package:tapsense/services/voice_drafts.dart';
 import 'package:tapsense/services/wallet_voice_sync.dart';
 import 'package:tapsense/services/payment_apps.dart';
 import 'package:tapsense/services/bluetooth_service.dart';
+import 'package:tapsense/services/local_notifications.dart'; // NEW
+import 'package:tapsense/services/payment_detector.dart';    // NEW
 
 
 // ── Background message handler (must be top-level, not a class method) ────────
@@ -54,6 +56,9 @@ void main() async {
     return true;
   };
 
+  // ── Phone notifications (shown by the app itself, work in background) ── NEW
+  await LocalNotifications.init();
+
   // ── Config check ────────────────────────────────────────────────────────────
   if (Env.missing.isNotEmpty) {
     dlog('ENV', 'Missing: ${Env.missing.join(', ')} — '
@@ -67,6 +72,8 @@ void main() async {
   );
 
   WalletActivity.instance.start();
+  PaymentDetector.instance.start(); // NEW: wallet scan pose → QR payment
+
   // ── Push (FCM) ──────────────────────────────────────────────────────────────
   FirebaseMessaging.onBackgroundMessage(_firebaseMessagingBackgroundHandler);
   await VoiceDrafts.instance.load();
@@ -81,6 +88,9 @@ void main() async {
   dlog('APP', 'started on ${defaultTargetPlatform.name}');
 
   runApp(const TapSenseApp());
+
+  // NEW: if the app was opened by tapping a notification, go to its screen
+  LocalNotifications.handleLaunchTap();
 }
 
 class TapSenseApp extends StatefulWidget {

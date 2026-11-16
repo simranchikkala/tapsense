@@ -725,6 +725,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ],
 
+                // QR payment detection setup (wallet scan pose + payment app)
+                const SizedBox(height: 10),
+                Container(
+                  decoration: BoxDecoration(
+                    color: surface,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: border),
+                  ),
+                  child: ListTile(
+                    leading: Icon(Icons.qr_code_scanner_rounded, color: kAccent),
+                    title: Text('QR payment detection',
+                        style: TextStyle(color: textP, fontSize: 14,
+                            fontWeight: FontWeight.w500)),
+                    subtitle: Text('Log QR payments made in your bank app',
+                        style: TextStyle(color: textM, fontSize: 12)),
+                    trailing: Icon(Icons.chevron_right, color: textM),
+                    onTap: () => context.push('/qr-detection'),
+                  ),
+                ),
+
                 // Forget the paired wallet (stops auto-reconnect)
                 const SizedBox(height: 10),
                 Container(

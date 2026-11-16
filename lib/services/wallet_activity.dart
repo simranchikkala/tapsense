@@ -18,8 +18,8 @@ import 'debug_log.dart';
 class ActivityItem {
   ActivityItem({required this.type, required this.label, required this.at});
 
-  /// terminalTap | cardRemoved | buttonPressed | buttonReleased | unknown |
-  /// buzz | voiceNote | battery
+  /// terminalTap | cardRemoved | buttonPressed | buttonReleased | scanPose |
+  /// unknown | buzz | voiceNote | battery | qrPayment
   final String type;
   final String label;
   final DateTime at;

@@ -622,9 +622,10 @@ class _SimNote {
 
 enum WalletEventType {
   cardRemoved,
-  terminalTap,
+  terminalTap,    // 0x02: payment (NFC) field detected by the coil
   buttonPressed,
   buttonReleased,
+  scanPose,       // 0x05: IMU saw the "phone raised to scan a QR" pose
   unknown,
 }
 
@@ -640,6 +641,7 @@ class WalletEvent {
       0x02 => WalletEventType.terminalTap,
       0x03 => WalletEventType.buttonPressed,
       0x04 => WalletEventType.buttonReleased,
+      0x05 => WalletEventType.scanPose,
       _    => WalletEventType.unknown,
     };
     return WalletEvent(type, DateTime.now());
@@ -647,9 +649,10 @@ class WalletEvent {
 
   String get label => switch (type) {
     WalletEventType.cardRemoved    => 'Card removed',
-    WalletEventType.terminalTap    => 'Terminal detected',
+    WalletEventType.terminalTap    => 'Payment field detected',
     WalletEventType.buttonPressed  => 'Wallet button pressed (recording)',
     WalletEventType.buttonReleased => 'Wallet button released',
+    WalletEventType.scanPose       => 'Scan pose detected',
     WalletEventType.unknown        => 'Unknown event',
   };
 }

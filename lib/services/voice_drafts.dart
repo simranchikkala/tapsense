@@ -1,8 +1,12 @@
 // lib/services/voice_drafts.dart
 //
-// Voice notes synced from the wallet wait here as DRAFTS until the user
-// confirms (→ transaction) or discards them. Stored on the phone only
-// (shared_preferences JSON + the WAV file); nothing is uploaded.
+// Wallet logs waiting for review. Two kinds of DRAFT, shown in one queue:
+//   - 'voice': a voice note recorded on the wallet (has a WAV file)
+//   - 'qr'   : a QR payment detected by the wallet's scan pose + a payment
+//              app being open (no amount yet). If a wallet voice note is
+//              recorded within a few minutes after it, the two are merged.
+// Nothing becomes a transaction until the user confirms. Stored on the phone
+// only (shared_preferences JSON + WAV files); nothing is uploaded.
 //
 // Load once in main():  await VoiceDrafts.instance.load();
 
@@ -17,17 +21,21 @@ import 'debug_log.dart';
 class VoiceDraft {
   VoiceDraft({
     required this.id,
-    required this.filePath,
+    this.filePath = '',
     required this.recordedAt,
-    required this.transcript,
+    this.transcript = '',
     this.amount,
     this.merchant,
     this.categoryId = 'other',
     this.paymentMode,
     this.usedAi = false,
+    this.kind = 'voice',
+    this.appLabel,
   });
 
   final String id;
+
+  /// WAV file on the phone; empty for a QR draft without a voice note.
   final String filePath;
   final DateTime recordedAt;
   final String transcript;
@@ -36,6 +44,38 @@ class VoiceDraft {
   final String categoryId;
   final String? paymentMode;
   final bool usedAi;
+
+  /// 'voice' or 'qr'.
+  final String kind;
+
+  /// QR drafts: the payment app that was open (e.g. "DBS PayLah!").
+  final String? appLabel;
+
+  bool get hasAudio => filePath.isNotEmpty;
+  bool get isQr => kind == 'qr';
+
+  VoiceDraft copyWith({
+    String? filePath,
+    String? transcript,
+    double? amount,
+    String? merchant,
+    String? categoryId,
+    String? paymentMode,
+    bool? usedAi,
+  }) =>
+      VoiceDraft(
+        id: id,
+        filePath: filePath ?? this.filePath,
+        recordedAt: recordedAt,
+        transcript: transcript ?? this.transcript,
+        amount: amount ?? this.amount,
+        merchant: merchant ?? this.merchant,
+        categoryId: categoryId ?? this.categoryId,
+        paymentMode: paymentMode ?? this.paymentMode,
+        usedAi: usedAi ?? this.usedAi,
+        kind: kind,
+        appLabel: appLabel,
+      );
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -47,11 +87,13 @@ class VoiceDraft {
         'categoryId': categoryId,
         'paymentMode': paymentMode,
         'usedAi': usedAi,
+        'kind': kind,
+        'appLabel': appLabel,
       };
 
   factory VoiceDraft.fromJson(Map<String, dynamic> j) => VoiceDraft(
         id: j['id'] as String,
-        filePath: j['filePath'] as String,
+        filePath: j['filePath']?.toString() ?? '',
         recordedAt: DateTime.tryParse(j['recordedAt']?.toString() ?? '') ??
             DateTime.now(),
         transcript: j['transcript']?.toString() ?? '',
@@ -60,6 +102,8 @@ class VoiceDraft {
         categoryId: j['categoryId']?.toString() ?? 'other',
         paymentMode: j['paymentMode'] as String?,
         usedAi: j['usedAi'] == true,
+        kind: j['kind']?.toString() ?? 'voice',
+        appLabel: j['appLabel'] as String?,
       );
 }
 
@@ -80,12 +124,12 @@ class VoiceDrafts {
       if (raw == null) return;
       final list = (jsonDecode(raw) as List)
           .map((e) => VoiceDraft.fromJson(Map<String, dynamic>.from(e)))
-          // Drop drafts whose audio file has gone (e.g. app data cleared)
-          .where((d) => File(d.filePath).existsSync())
+          // Drop voice drafts whose audio file has gone (e.g. data cleared)
+          .where((d) => !d.hasAudio || File(d.filePath).existsSync())
           .toList()
         ..sort((a, b) => b.recordedAt.compareTo(a.recordedAt));
       drafts.value = list;
-      dlog('VOICE_SYNC', '${list.length} voice draft(s) waiting for review');
+      dlog('VOICE_SYNC', '${list.length} draft(s) waiting for review');
     } catch (e, st) {
       dlogError('VOICE_SYNC', e, st);
     }
@@ -100,12 +144,25 @@ class VoiceDrafts {
 
   Future<void> replace(VoiceDraft d) => add(d);
 
+  /// A QR draft without a voice note, detected between [before] and [after]
+  /// around [at] — used to attach a wallet voice note to it.
+  VoiceDraft? qrDraftNear(DateTime at,
+      {Duration before = const Duration(minutes: 1),
+      Duration after = const Duration(minutes: 5)}) {
+    for (final d in drafts.value) {
+      if (!d.isQr || d.hasAudio) continue;
+      final diff = at.difference(d.recordedAt);
+      if (diff >= -before && diff <= after) return d;
+    }
+    return null;
+  }
+
   /// Removes the draft and (by default) its WAV file.
   Future<void> remove(String id, {bool deleteFile = true}) async {
     final d = drafts.value.where((x) => x.id == id).firstOrNull;
     drafts.value = drafts.value.where((x) => x.id != id).toList();
     await _save();
-    if (d != null && deleteFile) {
+    if (d != null && deleteFile && d.hasAudio) {
       try {
         final f = File(d.filePath);
         if (await f.exists()) await f.delete();

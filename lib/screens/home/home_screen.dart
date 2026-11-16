@@ -53,6 +53,10 @@ class _HomeScreenState extends State<HomeScreen> {
         // Card taps already show the "Device tapped by card activation" banner.
         case WalletEventType.terminalTap:
           return;
+        // Scan pose only matters if a payment app is open — PaymentDetector
+        // decides and notifies; no message here.
+        case WalletEventType.scanPose:
+          return;
         // The wallet records voice notes by itself — just say so while the
         // button is held. Never open the phone's voice sheet for this.
         case WalletEventType.buttonPressed:
@@ -808,10 +812,10 @@ class _VoiceDraftsCard extends StatelessWidget {
                 Expanded(child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('$n voice log${n == 1 ? '' : 's'} from your wallet to review',
+                    Text('$n wallet log${n == 1 ? '' : 's'} to review',
                         style: TextStyle(
                             color: textP, fontWeight: FontWeight.w600, fontSize: 14)),
-                    Text('Tap to play, confirm or discard',
+                    Text('Voice notes & QR payments — confirm or discard',
                         style: TextStyle(color: textS, fontSize: 12)),
                   ],
                 )),

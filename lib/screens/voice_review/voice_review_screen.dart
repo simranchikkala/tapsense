@@ -80,21 +80,21 @@ class _VoiceReviewScreenState extends State<VoiceReviewScreen> {
     await _player.stop();
     setState(() => _playingId = null);
     final saved = await context.push<bool>('/confirm-log', extra: {
-      'triggerType': 'voice',
+      'triggerType': d.isQr ? 'sgqr' : 'voice',
       'merchantName': d.merchant,
       'merchantUen': null,
       'amount': d.amount,
-      'rawQr': null,
-      'voiceTranscript': d.transcript,
+      'rawQr': null, // already paid in the bank app → no "Pay with…" afterwards
+      'voiceTranscript': d.hasAudio ? d.transcript : null,
       'categoryId': d.categoryId,
-      'paymentMode': d.paymentMode,
+      'paymentMode': d.paymentMode ?? (d.isQr ? 'sgqr' : null),
       'createdAt': d.recordedAt.toIso8601String(),
     });
     if (saved == true) {
       await VoiceDrafts.instance.remove(d.id);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Voice log saved'),
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(d.isQr ? 'QR payment saved' : 'Voice log saved'),
           backgroundColor: kAccent,
         ));
       }
@@ -107,8 +107,12 @@ class _VoiceReviewScreenState extends State<VoiceReviewScreen> {
       builder: (_) => AlertDialog(
         backgroundColor: surface,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Discard voice log?', style: TextStyle(color: textP)),
-        content: Text('The recording will be deleted from this phone.',
+        title: Text(d.isQr ? 'Discard QR payment?' : 'Discard voice log?',
+            style: TextStyle(color: textP)),
+        content: Text(
+            d.hasAudio
+                ? 'The recording will be deleted from this phone.'
+                : 'Nothing will be logged for it.',
             style: TextStyle(color: textS)),
         actions: [
           TextButton(
@@ -136,15 +140,13 @@ class _VoiceReviewScreenState extends State<VoiceReviewScreen> {
     try {
       final spend = await AiService.parseSpendAudio(File(d.filePath));
       if (spend.usedAi) {
-        await VoiceDrafts.instance.replace(VoiceDraft(
-          id: d.id,
-          filePath: d.filePath,
-          recordedAt: d.recordedAt,
+        // copyWith keeps the kind (voice / QR) and the payment app name
+        await VoiceDrafts.instance.replace(d.copyWith(
           transcript: spend.transcript,
           amount: spend.amount,
           merchant: spend.merchant,
           categoryId: spend.categoryId,
-          paymentMode: spend.paymentMode,
+          paymentMode: spend.paymentMode ?? d.paymentMode,
           usedAi: true,
         ));
       } else if (mounted) {
@@ -176,7 +178,7 @@ class _VoiceReviewScreenState extends State<VoiceReviewScreen> {
         backgroundColor: bg,
         elevation: 0,
         leading: BackButton(color: textP),
-        title: Text('Wallet voice logs',
+        title: Text('Wallet logs to review',
             style: TextStyle(
                 color: textP, fontSize: 20, fontWeight: FontWeight.w700)),
         actions: [
@@ -209,7 +211,7 @@ class _VoiceReviewScreenState extends State<VoiceReviewScreen> {
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
                   Icon(Icons.mic_none_rounded, color: textM, size: 52),
                   const SizedBox(height: 14),
-                  Text('No voice logs to review',
+                  Text('Nothing to review',
                       style: TextStyle(color: textS, fontSize: 15)),
                   const SizedBox(height: 6),
                   Text(
@@ -239,7 +241,23 @@ class _VoiceReviewScreenState extends State<VoiceReviewScreen> {
         orElse: () => kCategories.firstWhere((c) => c.id == 'other'));
     final playing = _playingId == d.id;
     final reparsing = _reparsing.contains(d.id);
-    final unread = d.transcript == AiService.voicePlaceholder;
+    final unread = d.hasAudio && d.transcript == AiService.voicePlaceholder;
+    final qrOnly = d.isQr && !d.hasAudio;
+
+    final title = d.amount != null
+        ? 'S\$ ${d.amount!.toStringAsFixed(2)}'
+            '${d.merchant != null ? ' · ${d.merchant}' : ''}'
+        : d.merchant ??
+            (d.isQr
+                ? 'QR payment${d.appLabel != null ? ' in ${d.appLabel}' : ''}'
+                : 'Amount not detected');
+
+    final detail = qrOnly
+        ? 'Your wallet sensed a QR scan while ${d.appLabel ?? 'a payment app'} '
+            'was open. Add the amount, or hold the wallet button and say it.'
+        : unread
+            ? 'Not transcribed — play it and fill in the details.'
+            : '"${d.transcript}"';
 
     return Container(
       margin: const EdgeInsets.only(bottom: 12),
@@ -251,29 +269,38 @@ class _VoiceReviewScreenState extends State<VoiceReviewScreen> {
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
-          // Play / stop
-          GestureDetector(
-            onTap: () => _togglePlay(d),
-            child: Container(
+          // Play / stop (voice notes) or QR icon (QR payment without a note)
+          if (d.hasAudio)
+            GestureDetector(
+              onTap: () => _togglePlay(d),
+              child: Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: kOrange.withOpacity(playing ? 0.25 : 0.12),
+                  border: Border.all(color: kOrange),
+                ),
+                child: Icon(playing ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                    color: kOrange, size: 24),
+              ),
+            )
+          else
+            Container(
               width: 44,
               height: 44,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: kOrange.withOpacity(playing ? 0.25 : 0.12),
-                border: Border.all(color: kOrange),
+                color: kAccent.withOpacity(0.12),
+                border: Border.all(color: kAccent),
               ),
-              child: Icon(playing ? Icons.stop_rounded : Icons.play_arrow_rounded,
-                  color: kOrange, size: 24),
+              child: const Icon(Icons.qr_code_2_rounded, color: kAccent, size: 22),
             ),
-          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(
-                d.amount != null
-                    ? 'S\$ ${d.amount!.toStringAsFixed(2)}'
-                        '${d.merchant != null ? ' · ${d.merchant}' : ''}'
-                    : (d.merchant ?? 'Amount not detected'),
+                title,
                 style: TextStyle(
                     color: textP, fontSize: 15, fontWeight: FontWeight.w700),
                 maxLines: 1,
@@ -293,11 +320,11 @@ class _VoiceReviewScreenState extends State<VoiceReviewScreen> {
         ]),
         const SizedBox(height: 10),
         Text(
-          unread ? 'Not transcribed — play it and fill in the details.' : '"${d.transcript}"',
+          detail,
           style: TextStyle(
               color: textS,
               fontSize: 12,
-              fontStyle: unread ? FontStyle.normal : FontStyle.italic),
+              fontStyle: (unread || qrOnly) ? FontStyle.normal : FontStyle.italic),
           maxLines: 3,
           overflow: TextOverflow.ellipsis,
         ),

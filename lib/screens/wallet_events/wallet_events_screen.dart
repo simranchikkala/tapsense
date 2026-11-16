@@ -18,6 +18,7 @@ import 'package:tapsense/app/theme.dart';
 import 'package:tapsense/config/env.dart';
 import 'package:tapsense/services/app_notifications.dart';
 import 'package:tapsense/services/bluetooth_service.dart';
+import 'package:tapsense/services/payment_detector.dart';
 import 'package:tapsense/services/wallet_activity.dart';
 
 class WalletEventsScreen extends StatefulWidget {
@@ -146,6 +147,17 @@ class _WalletEventsScreenState extends State<WalletEventsScreen>
             ));
           }
         }
+      case 'scanPose':
+        walletBluetooth.debugSimulateEvent(0x05);
+      case 'payAppOpened':
+        PaymentDetector.instance.debugSimulatePaymentAppOpened();
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content: Text('Pretending a bank app opened — now simulate a scan '
+                'pose within 45 s'),
+            backgroundColor: kAccent,
+          ));
+        }
       case 'battery10':
         walletBluetooth.debugSimulateBattery(10);
       case 'battery80':
@@ -236,6 +248,10 @@ class _WalletEventsScreenState extends State<WalletEventsScreen>
                 _menuItem('buzz3', 'Simulate buzz (over limit)', textP),
                 const PopupMenuDivider(),
                 _menuItem('voice', 'Simulate wallet voice note', textP),
+                const PopupMenuDivider(),
+                _menuItem('scanPose', 'Simulate scan pose (0x05)', textP),
+                _menuItem('payAppOpened', 'Simulate payment app opened', textP),
+                const PopupMenuDivider(),
                 _menuItem('battery10', 'Simulate battery 10%', textP),
                 _menuItem('battery80', 'Simulate battery 80%', textP),
               ],
@@ -273,6 +289,8 @@ class _WalletEventsScreenState extends State<WalletEventsScreen>
           (icon: Icons.touch_app_outlined, color: kInfo),
         'buzz' => (icon: Icons.vibration, color: kOrange),
         'voiceNote' => (icon: Icons.mic_rounded, color: kOrange),
+        'scanPose' => (icon: Icons.qr_code_scanner_rounded, color: kInfo),
+        'qrPayment' => (icon: Icons.qr_code_2_rounded, color: kAccent),
         'battery' => (icon: Icons.battery_alert_rounded, color: kError),
         _ => (icon: Icons.help_outline, color: kTextMuted),
       };

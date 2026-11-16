@@ -125,26 +125,23 @@ class FcmService {
     final body  = message.notification?.body  ?? '';
     if (title.isEmpty && body.isEmpty) return;
 
-    // Find the current overlay context via the navigator key
-    final context = _navigatorKey.currentContext;
-    if (context == null) return;
-
-    _showOverlayBanner(context, title: title, body: body);
+    _showOverlayBanner(title: title, body: body);
   }
 
   /// Show the in-app banner from anywhere (used by AppNotifications).
   static void showBanner(String title, {String body = ''}) {
-    final context = _navigatorKey.currentContext;
-    if (context == null) return;
-    _showOverlayBanner(context, title: title, body: body);
+    _showOverlayBanner(title: title, body: body);
   }
 
-  static void _showOverlayBanner(
-    BuildContext context, {
+  static void _showOverlayBanner({
     required String title,
     required String body,
   }) {
-    final overlay = Overlay.of(context);
+    // The Navigator OWNS the overlay, so take it from the navigator's state.
+    // (Overlay.of(navigatorContext) searches ABOVE the Navigator and finds
+    // nothing → "No Overlay widget found" — the old bug.)
+    final overlay = _navigatorKey.currentState?.overlay;
+    if (overlay == null) return; // app UI not ready yet
     late final OverlayEntry entry;
     entry = OverlayEntry(
       builder: (_) => _FcmBanner(

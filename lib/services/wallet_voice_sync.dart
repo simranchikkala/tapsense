@@ -230,6 +230,26 @@ class WalletVoiceSync {
       dlogError('VOICE_SYNC', e, st);
       spend = VoiceSpend(transcript: AiService.voicePlaceholder);
     }
+    // Recorded just after a detected QR payment? Then it describes that
+    // payment — attach it to the QR draft instead of making a second draft.
+    final qr = VoiceDrafts.instance.qrDraftNear(recordedAt);
+    if (qr != null) {
+      await VoiceDrafts.instance.replace(qr.copyWith(
+        filePath: file.path,
+        transcript: spend.transcript,
+        amount: spend.amount,
+        merchant: spend.merchant,
+        categoryId: spend.categoryId,
+        paymentMode: spend.paymentMode ?? 'sgqr',
+        usedAi: spend.usedAi,
+      ));
+      dlog('VOICE_SYNC', 'voice note attached to QR payment draft ${qr.id}');
+      await AppNotifications.voiceLogRecorded(
+          'Details added to your QR payment: '
+          '${spend.usedAi ? spend.summary : 'tap to review'}');
+      return;
+    }
+
     await VoiceDrafts.instance.add(VoiceDraft(
       id: id,
       filePath: file.path,
