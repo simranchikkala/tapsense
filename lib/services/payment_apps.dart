@@ -6,11 +6,14 @@
 //     with "Just once" / "Always".
 //   - "Always" is remembered; change or clear it in Settings → Payment app.
 //
-// Android only. iPhones don't let apps see which other apps are installed,
-// so on iOS [supported] is false and nothing is shown.
-//
-// Android side: MainActivity.kt channel "tapsense/apps" + <queries> LAUNCHER
-// entry in AndroidManifest.xml.
+// Android: lists the phone's real apps (MainActivity.kt channel
+//   "tapsense/apps" + <queries> LAUNCHER entry in AndroidManifest.xml).
+// iPhone: apps can't see what's installed, so TapSense tries the link
+//   addresses (URL schemes) of a fixed list of common Singapore bank /
+//   payment apps — [iosPaymentApps] — and only shows the ones that open.
+//   Every scheme must also be listed under LSApplicationQueriesSchemes in
+//   ios/Runner/Info.plist. The schemes are best guesses (banks don't publish
+//   them): a wrong guess just means that bank doesn't appear.
 
 import 'dart:io' show Platform;
 
@@ -19,6 +22,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:tapsense/app/theme.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'debug_log.dart';
 
@@ -28,6 +32,31 @@ class InstalledApp {
   final String label;
   final Uint8List? icon;
 }
+
+/// iPhone: a bank / payment app TapSense knows how to open.
+class IosPaymentApp {
+  const IosPaymentApp(this.name, this.schemes);
+  final String name;
+
+  /// Candidate URL schemes, tried in order (first that opens wins).
+  final List<String> schemes;
+}
+
+/// Common Singapore SGQR / PayNow apps. Schemes are UNVERIFIED guesses —
+/// check which ones appear on a real iPhone (Debug log shows "PAYAPP").
+/// Add or fix entries here AND in Info.plist LSApplicationQueriesSchemes.
+const List<IosPaymentApp> iosPaymentApps = [
+  IosPaymentApp('DBS PayLah!', ['dbspaylah', 'paylah']),
+  IosPaymentApp('DBS / POSB digibank', ['dbsdigibank', 'digibank', 'posbdigibank']),
+  IosPaymentApp('OCBC', ['ocbcsg', 'ocbc', 'ocbcmobile']),
+  IosPaymentApp('UOB TMRW', ['uobtmrw', 'tmrw', 'uobmighty']),
+  IosPaymentApp('GrabPay (Grab)', ['grab']),
+  IosPaymentApp('ShopeePay (Shopee)', ['shopeesg', 'shopee']),
+  IosPaymentApp('Trust Bank', ['trustbanksg', 'trustbank']),
+  IosPaymentApp('GXS Bank', ['gxsbank', 'gxs']),
+  IosPaymentApp('Standard Chartered SC Mobile', ['scmobilesg', 'scbsg', 'sc-mobile']),
+  IosPaymentApp('Citibank SG', ['citimobilesg', 'citimobile', 'citibank']),
+];
 
 class PaymentAppChoice {
   PaymentAppChoice(this.package, this.label);
@@ -42,7 +71,12 @@ class PaymentApps {
   static const _pkgKey = 'payment_app_package_v1';
   static const _labelKey = 'payment_app_label_v1';
 
-  static bool get supported => !kIsWeb && Platform.isAndroid;
+  static bool get supported =>
+      !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+
+  // iPhone choices are stored as "ios:<scheme>" in the same place as Android
+  // package names, so "Always" / Settings work the same on both.
+  static const _iosPrefix = 'ios:';
 
   /// The remembered app ("Always"), or null = ask every time.
   static final ValueNotifier<PaymentAppChoice?> saved =
@@ -83,6 +117,7 @@ class PaymentApps {
   static Future<List<InstalledApp>> installedApps({bool refresh = false}) async {
     if (!supported) return [];
     if (_cache != null && !refresh) return _cache!;
+    if (Platform.isIOS) return _cache = await _iosInstalledApps();
     try {
       final raw = await _channel.invokeMethod<List<dynamic>>('listLaunchableApps');
       final apps = (raw ?? [])
@@ -103,6 +138,26 @@ class PaymentApps {
     }
   }
 
+  /// iPhone: the listed apps whose link address opens on this phone.
+  static Future<List<InstalledApp>> _iosInstalledApps() async {
+    final found = <InstalledApp>[];
+    for (final app in iosPaymentApps) {
+      for (final scheme in app.schemes) {
+        try {
+          if (await canLaunchUrl(Uri.parse('$scheme://'))) {
+            found.add(InstalledApp(package: '$_iosPrefix$scheme', label: app.name));
+            dlog('PAYAPP', 'iOS: ${app.name} found via $scheme://');
+            break;
+          }
+        } catch (e) {
+          dlog('PAYAPP', 'iOS: $scheme:// check failed: $e');
+        }
+      }
+    }
+    dlog('PAYAPP', 'iOS: ${found.length} of ${iosPaymentApps.length} listed bank apps found');
+    return found;
+  }
+
   /// Rough guess used only to sort the list — the user can pick any app.
   static bool looksLikePaymentApp(InstalledApp a) {
     final s = '${a.package} ${a.label}'.toLowerCase();
@@ -117,6 +172,18 @@ class PaymentApps {
 
   static Future<bool> launch(String package) async {
     if (!supported) return false;
+    if (package.startsWith(_iosPrefix)) {
+      final scheme = package.substring(_iosPrefix.length);
+      try {
+        final ok = await launchUrl(Uri.parse('$scheme://'),
+            mode: LaunchMode.externalApplication);
+        dlog('PAYAPP', ok ? 'opened $scheme://' : 'could not open $scheme://');
+        return ok;
+      } catch (e, st) {
+        dlogError('PAYAPP', e, st);
+        return false;
+      }
+    }
     try {
       final ok = await _channel.invokeMethod<bool>('launchApp', {'package': package}) ?? false;
       dlog('PAYAPP', ok ? 'opened $package' : 'could not open $package');
@@ -251,7 +318,11 @@ class _PaymentAppSheetState extends State<_PaymentAppSheet> {
                 final all = snap.data ?? [];
                 if (all.isEmpty) {
                   return Center(
-                    child: Text('Could not list apps on this phone.',
+                    child: Text(
+                        Platform.isIOS
+                            ? 'None of the supported bank apps were found on this iPhone.'
+                            : 'Could not list apps on this phone.',
+                        textAlign: TextAlign.center,
                         style: TextStyle(color: textM)),
                   );
                 }
@@ -363,7 +434,8 @@ class _PaymentAppSheetState extends State<_PaymentAppSheet> {
       selected: selected,
       selectedTileColor: accent.withOpacity(0.12),
       leading: a.icon == null
-          ? const Icon(Icons.apps, size: 36)
+          ? Icon(Platform.isIOS ? Icons.account_balance_outlined : Icons.apps,
+              size: 32, color: accent)
           : Image.memory(a.icon!, width: 36, height: 36, gaplessPlayback: true),
       title: Text(a.label, style: TextStyle(color: textP, fontSize: 14)),
       trailing: selected ? Icon(Icons.check_circle, color: accent) : null,

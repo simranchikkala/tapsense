@@ -21,6 +21,45 @@
   -->
 </array>
  
+<key>LSApplicationQueriesSchemes</key>
+<array>
+  <!-- DBS PayLah! -->
+  <string>dbspaylah</string>
+  <string>paylah</string>
+  <!-- DBS / POSB digibank -->
+  <string>dbsdigibank</string>
+  <string>digibank</string>
+  <string>posbdigibank</string>
+  <!-- OCBC -->
+  <string>ocbcsg</string>
+  <string>ocbc</string>
+  <string>ocbcmobile</string>
+  <!-- UOB TMRW -->
+  <string>uobtmrw</string>
+  <string>tmrw</string>
+  <string>uobmighty</string>
+  <!-- GrabPay (Grab) -->
+  <string>grab</string>
+  <!-- ShopeePay (Shopee) -->
+  <string>shopeesg</string>
+  <string>shopee</string>
+  <!-- Trust Bank -->
+  <string>trustbanksg</string>
+  <string>trustbank</string>
+  <!-- GXS Bank -->
+  <string>gxsbank</string>
+  <string>gxs</string>
+  <!-- Standard Chartered SC Mobile -->
+  <string>scmobilesg</string>
+  <string>scbsg</string>
+  <string>sc-mobile</string>
+  <!-- Citibank SG -->
+  <string>citimobilesg</string>
+  <string>citimobile</string>
+  <string>citibank</string>
+</array>
+
+
 <!-- SGQR scanner (mobile_scanner) -->
 <key>NSCameraUsageDescription</key>
 <string>TapSense uses the camera to scan SGQR codes so you can log payments.</string>

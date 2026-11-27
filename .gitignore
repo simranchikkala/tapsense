@@ -66,3 +66,12 @@ ios/Pods/
 ios/.symlinks/
 ios/Flutter/ephemeral/
 ios/build/
+
+# IDE
+*.iml
+
+# 3D-printing outputs (regenerate from the slicer)
+*.gcode
+*.gcode.3mf
+
+
