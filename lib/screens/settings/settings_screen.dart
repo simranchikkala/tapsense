@@ -2,9 +2,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:tapsense/config/env.dart';
 import 'package:tapsense/app/theme.dart';
 import 'package:tapsense/services/auth_service.dart';
+import 'package:tapsense/services/account_service.dart';
+import 'package:tapsense/services/ai_consent.dart';
 import 'package:tapsense/widgets/rename_wallet_dialog.dart';
 import 'package:tapsense/widgets/battery_badge.dart';
 import 'package:tapsense/services/payment_apps.dart';
@@ -641,6 +644,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
 
+                // ── AI ───────────────────────────────────────────
+                _SectionHeader('AI', textS),
+                Container(
+                  decoration: BoxDecoration(
+                    color: surface,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: border),
+                  ),
+                  child: ValueListenableBuilder<bool?>(
+                    valueListenable: AiConsent.value,
+                    builder: (context, on, _) => SwitchListTile(
+                      secondary: Icon(Icons.auto_awesome, color: kAccent),
+                      activeThumbColor: kAccent,
+                      title: Text('Use AI for voice notes',
+                          style: TextStyle(color: textP, fontSize: 14,
+                              fontWeight: FontWeight.w500)),
+                      subtitle: Text(
+                          on == true
+                              ? 'Voice notes are read by Google Gemini (free tier)'
+                              : 'Off: fill in voice note details yourself. '
+                                'Insights still work.',
+                          style: TextStyle(color: textM, fontSize: 12)),
+                      value: on == true,
+                      onChanged: (v) async {
+                        if (v) {
+                          // Show the full explanation before turning on
+                          final yes = await showDialog<bool>(
+                            context: context,
+                            builder: (_) => const AiConsentDialog(),
+                          );
+                          await AiConsent.set(yes == true);
+                        } else {
+                          await AiConsent.set(false);
+                        }
+                      },
+                    ),
+                  ),
+                ),
+
                 // ── Wallet ───────────────────────────────────────
                 _SectionHeader('Wallet', textS),
                 Container(
@@ -813,6 +855,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ],
 
+                // Privacy policy (required by Google Play + App Store)
+                const SizedBox(height: 12),
+                Container(
+                  decoration: BoxDecoration(
+                    color: surface,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: border),
+                  ),
+                  child: ListTile(
+                    leading: Icon(Icons.privacy_tip_outlined, color: kAccent),
+                    title: Text('Privacy policy',
+                        style: TextStyle(color: textP, fontSize: 14,
+                            fontWeight: FontWeight.w500)),
+                    trailing: Icon(Icons.open_in_new, color: textM, size: 18),
+                    onTap: () => launchUrl(
+                      Uri.parse('https://simranchikkala.github.io/tapsense-site/privacy.html'),
+                      mode: LaunchMode.externalApplication,
+                    ),
+                  ),
+                ),
+
                 // ── Danger zone ──────────────────────────────────
                 _SectionHeader('Danger Zone', textS),
                 // Fix #1: OutlinedButton.icon with explicit foregroundColor+side
@@ -849,8 +912,68 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         borderRadius: BorderRadius.circular(10)),
                   ),
                 ),
+                const SizedBox(height: 12),
+                // Required by App Store + Google Play
+                ElevatedButton.icon(
+                  onPressed: _deletingAccount ? null : _confirmDeleteAccount,
+                  icon: _deletingAccount
+                      ? const SizedBox(width: 16, height: 16,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white))
+                      : const Icon(Icons.person_remove_outlined, size: 16),
+                  label: Text(
+                      _deletingAccount ? 'Deleting…' : 'Delete Account',
+                      style: const TextStyle(fontWeight: FontWeight.w600)),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: kError,
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: kError.withValues(alpha: 0.5),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10)),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Permanently deletes your account, transactions, goals, '
+                  'categories and wallet history. This cannot be undone.',
+                  style: TextStyle(color: textM, fontSize: 11),
+                ),
               ],
             ),
+    );
+  }
+
+  // ── Delete account ─────────────────────────────────────────────────────────
+  bool _deletingAccount = false;
+
+  Future<void> _confirmDeleteAccount() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (_) => const _DeleteAccountDialog(),
+    );
+    if (ok != true || !mounted) return;
+
+    // Grab these now — after sign-out the router rebuilds and this screen's
+    // context may already be gone.
+    final router    = GoRouter.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    FocusManager.instance.primaryFocus?.unfocus();
+
+    setState(() => _deletingAccount = true);
+    final error = await AccountService.deleteAccount();
+    if (mounted) setState(() => _deletingAccount = false);
+
+    if (error != null) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(error), backgroundColor: kError),
+      );
+      return;
+    }
+    router.go('/login');
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Your account has been deleted'),
+          backgroundColor: kAccent),
     );
   }
 
@@ -967,4 +1090,75 @@ class _TipTile extends StatelessWidget {
     Text(label,
       style: TextStyle(color: textM, fontSize: 10)),
   ]);
+}
+
+/// Owns its own TextEditingController so it is disposed only after the
+/// dialog has fully closed (disposing it earlier caused a red-screen flash).
+class _DeleteAccountDialog extends StatefulWidget {
+  const _DeleteAccountDialog();
+  @override
+  State<_DeleteAccountDialog> createState() => _DeleteAccountDialogState();
+}
+
+class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
+  final _ctrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark    = Theme.of(context).brightness == Brightness.dark;
+    final surface = dark ? kSurface : kSurfaceLight;
+    final border  = dark ? kBorder  : kBorderLight;
+    final textP   = dark ? kTextPrimary   : kTextPrimaryLight;
+    final textS   = dark ? kTextSecondary : kTextSecondaryLight;
+    final canDelete = _ctrl.text.trim().toUpperCase() == 'DELETE';
+
+    return AlertDialog(
+      backgroundColor: surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: Text('Delete account?', style: TextStyle(color: textP)),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'This permanently deletes your TapSense account and all '
+            'your data. It cannot be undone.\n\nType DELETE to confirm.',
+            style: TextStyle(color: textS),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _ctrl,
+            textCapitalization: TextCapitalization.characters,
+            style: TextStyle(color: textP),
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              hintText: 'DELETE',
+              hintStyle: TextStyle(color: textS),
+              enabledBorder: OutlineInputBorder(
+                  borderSide: BorderSide(color: border)),
+              focusedBorder: const OutlineInputBorder(
+                  borderSide: BorderSide(color: kError)),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: Text('Cancel', style: TextStyle(color: textS)),
+        ),
+        TextButton(
+          onPressed: canDelete ? () => Navigator.pop(context, true) : null,
+          child: const Text('Delete forever',
+              style: TextStyle(color: kError, fontWeight: FontWeight.w700)),
+        ),
+      ],
+    );
+  }
 }

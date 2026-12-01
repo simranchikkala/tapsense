@@ -1,24 +1,39 @@
 // lib/services/bluetooth_service.dart
 //
-// TapSense wallet over Bluetooth LE.
-// Public API used by screens (unchanged): walletBluetooth.scan(), stopScan(),
-// connect(), disconnect(), isConnected, events, buzz(), testBuzz(),
-// sendBuzzForBudget(), sendBuzzLevel(), buzzes, scanError.
+// TapSense wallet over Bluetooth LE — firmware protocol v1 (BLE_PROTOCOL.md).
 //
-// Added for the physical wallet (see APP_WALLET_CHANGES.md / HARDWARE_BUILD.md):
-//   - status …ab3 (read + notify): byte 0 battery %, byte 1 notes waiting
-//       → batteryPercent, pendingNotes
-//   - audio …ab4 (notify): voice-note packets → audioPackets
-//   - commands: time sync [0x02, epoch u32], request note [0x03],
-//       delete note [0x04, id u16]   (all little-endian)
-//   - connected (ValueNotifier) so screens can react to connect/disconnect
-//   - debugSimulateVoiceNote() / debugSimulateBattery(): fake wallet for testing
+// Transport: Nordic UART Service (NUS)
+//   service 6E400001-…  RX 6E400002-… (app → wallet: text commands)
+//                       TX 6E400003-… (wallet → app: text lines + raw audio)
+//   Board advertises as "ESP32S3-Sensor". No pairing/bonding.
 //
-// Rules kept: UUIDs compared as Guid, notifications via onValueReceived +
-// cancelWhenDisconnected, write type picked from char.properties,
-// requestMtuIfSupported for MTU, every step logged with dlog('BLE', …).
+// TX is a byte stream: notifications are joined and split on '\n'. After
+// "EVT AUDIO BEGIN … bytes=N …" the next N bytes are raw PCM (may contain
+// '\n'), then text resumes.
+//
+// What the app does with each message:
+//   EVT HELLO        → logged; "IMU ON" is sent (for scan-pose detection)
+//   EVT NFC uid=…    → WalletEvent terminalTap (card tapped)
+//   EVT IMU r/p/y    → imu notifier + scan-pose detector → WalletEvent scanPose
+//   EVT AUDIO …      → 16-bit PCM checked with CRC-32 → WAV → voiceClips stream
+//   EVT VIB DONE     → logged
+//   OK … / ERR …     → logged (Debug log, tag BLE)
+//
+// Buzz levels → VIB commands (timed by the app, since a new VIB replaces the
+// running one): normal = 1 × 300 ms, near limit = 2 × 200 ms, over = 1 × 1 s.
+//
+// Not in firmware v1 (kept so screens still compile): battery level
+// (batteryPercent stays null → badge hidden), notes waiting, time sync,
+// request/delete note. The ⚗ simulators in Wallet Events still work.
+//
+// Public API used by screens is unchanged: scan(), stopScan(), connect(),
+// disconnect(), forgetWallet(), initAutoReconnect(), isConnected, connected,
+// reconnecting, events, buzzes, buzz(), testBuzz(), sendBuzzForBudget(),
+// sendBuzzLevel(), scanError, debugSimulate…().
+// New: voiceClips, receivingAudio, firmwareInfo, imu, sendRaw().
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -31,101 +46,134 @@ import 'crc32.dart';
 import 'debug_log.dart';
 import 'platform_caps.dart';
 
+/// A finished voice recording from the wallet, already wrapped as a WAV file.
+class WalletVoiceClip {
+  WalletVoiceClip(this.wav, this.recordedAt, this.duration);
+  final Uint8List wav;
+  final DateTime recordedAt;
+  final Duration duration;
+}
+
+/// Latest IMU reading (degrees).
+class ImuReading {
+  ImuReading(this.roll, this.pitch, this.yaw, this.at);
+  final double roll, pitch, yaw;
+  final DateTime at;
+  @override
+  String toString() =>
+      'roll ${roll.toStringAsFixed(1)}°, pitch ${pitch.toStringAsFixed(1)}°, '
+      'yaw ${yaw.toStringAsFixed(1)}°';
+}
+
 class WalletBluetooth {
-  static const String SERVICE_UUID  = '12345678-1234-1234-1234-123456789abc';
-  static const String EVENTS_UUID   = '12345678-1234-1234-1234-123456789ab1';
-  static const String COMMANDS_UUID = '12345678-1234-1234-1234-123456789ab2';
-  static const String STATUS_UUID   = '12345678-1234-1234-1234-123456789ab3';
-  static const String AUDIO_UUID    = '12345678-1234-1234-1234-123456789ab4';
+  // ── Nordic UART Service ─────────────────────────────────────────────────────
+  static const String SERVICE_UUID = '6E400001-B5A3-F393-E0A9-E50E24DCCA9E';
+  static const String RX_UUID      = '6E400002-B5A3-F393-E0A9-E50E24DCCA9E';
+  static const String TX_UUID      = '6E400003-B5A3-F393-E0A9-E50E24DCCA9E';
+  static const String advertisedName = 'ESP32S3-Sensor';
 
-  static final Guid _serviceGuid  = Guid(SERVICE_UUID);
-  static final Guid _eventsGuid   = Guid(EVENTS_UUID);
-  static final Guid _commandsGuid = Guid(COMMANDS_UUID);
-  static final Guid _statusGuid   = Guid(STATUS_UUID);
-  static final Guid _audioGuid    = Guid(AUDIO_UUID);
+  static final Guid _serviceGuid = Guid(SERVICE_UUID);
+  static final Guid _rxGuid      = Guid(RX_UUID);
+  static final Guid _txGuid      = Guid(TX_UUID);
 
-  // ── Buzz level constants (firmware-compatible) ─────────────────────────────
-  /// Normal single buzz — tap confirmed, within budget.
+  // ── Buzz levels ─────────────────────────────────────────────────────────────
+  /// Single short buzz — within budget.
   static const int kBuzzNormal    = 0x01;
-  /// Double buzz — approaching limit (>80% of category cap).
+  /// Double buzz — over 80% of the budget.
   static const int kBuzzNearLimit = 0x02;
-  /// Long buzz — over limit, spend blocked / flagged.
+  /// Long buzz — over budget.
   static const int kBuzzOverLimit = 0x03;
 
-  // ── Command opcodes ─────────────────────────────────────────────────────────
-  static const int _opBuzz        = 0x01;
-  static const int _opTimeSync    = 0x02;
-  static const int _opRequestNote = 0x03;
-  static const int _opDeleteNote  = 0x04;
-
-  // ── Audio packet types ──────────────────────────────────────────────────────
+  // Old binary-protocol constants (unused by firmware v1; kept for compatibility).
   static const int pktHeader = 0x10;
   static const int pktData   = 0x11;
   static const int pktEnd    = 0x12;
   static const int noNotesId = 0xFFFF;
 
+  // ── Scan-pose detection (tune with the real wallet) ─────────────────────────
+  // The board sends one IMU reading per second. A "scan pose" = the wallet
+  // tilted upright (|pitch| or |roll| ≥ [poseUprightDeg]) for [poseHoldSamples]
+  // readings in a row, after having been fairly flat (< [poseFlatDeg]) within
+  // the last [poseArmWindow]. Each change of state is written to the Debug log
+  // with the angles, so the thresholds can be adjusted from real data.
+  static double poseUprightDeg = 50;
+  static double poseFlatDeg = 30;
+  static int poseHoldSamples = 2;
+  static Duration poseArmWindow = const Duration(seconds: 15);
+
   BluetoothDevice? _device;
-  BluetoothCharacteristic? _commandsChar;
-  BluetoothCharacteristic? _statusChar;
-  BluetoothCharacteristic? _audioChar;
+  BluetoothCharacteristic? _rxChar;
   StreamSubscription<BluetoothConnectionState>? _connSub;
 
   final _eventController = StreamController<WalletEvent>.broadcast();
   final _buzzController  = StreamController<int>.broadcast();
   final _audioController = StreamController<List<int>>.broadcast();
+  final _clipController  = StreamController<WalletVoiceClip>.broadcast();
+  final _lineController  = StreamController<String>.broadcast();
 
-  /// Wallet events (card removed, terminal tap, button pressed/released).
+  /// Wallet events (card tapped, scan pose, …).
   Stream<WalletEvent> get events => _eventController.stream;
 
-  /// Emits the buzz pattern (0x01–0x03) every time a buzz is sent.
+  /// Emits the buzz level (0x01–0x03) every time a buzz is sent.
   Stream<int> get buzzes => _buzzController.stream;
 
-  /// Raw audio packets from the wallet (header / data / end).
-  /// WalletVoiceSync reads these.
+  /// Old protocol only — firmware v1 never emits here. Use [voiceClips].
   Stream<List<int>> get audioPackets => _audioController.stream;
+
+  /// Voice recordings pushed by the wallet (after the D1 button is released).
+  Stream<WalletVoiceClip> get voiceClips => _clipController.stream;
+
+  /// Every text line received from the wallet (for a debug console).
+  Stream<String> get lines => _lineController.stream;
 
   /// Why the last scan couldn't start ('' when fine).
   final ValueNotifier<String> scanError = ValueNotifier<String>('');
 
-  /// True while connected to a wallet that exposes the TapSense service.
+  /// True while connected to a wallet that exposes the UART service.
   final ValueNotifier<bool> connected = ValueNotifier<bool>(false);
 
-  /// Wallet battery % (null = unknown / not connected).
+  /// Not reported by firmware v1 → stays null (badge hidden).
   final ValueNotifier<int?> batteryPercent = ValueNotifier<int?>(null);
 
-  /// Voice notes waiting on the wallet.
+  /// Not used by firmware v1 (the wallet pushes recordings itself).
   final ValueNotifier<int> pendingNotes = ValueNotifier<int>(0);
 
-  /// When the wallet clock was last set (used for notes with timestamp 0).
-  DateTime? lastTimeSync;
+  /// True while a recording is being uploaded from the wallet.
+  final ValueNotifier<bool> receivingAudio = ValueNotifier<bool>(false);
 
-  /// Audio payload bytes per data packet (MTU − 3 ATT − 5 header).
-  int audioPayloadSize = 20 - 5;
+  /// From EVT HELLO, e.g. "ESP32S3-Sensor fw 1.0.0 (protocol 1)".
+  final ValueNotifier<String?> firmwareInfo = ValueNotifier<String?>(null);
+
+  /// Latest IMU reading (null until the first one).
+  final ValueNotifier<ImuReading?> imu = ValueNotifier<ImuReading?>(null);
+
+  /// Kept for compatibility (firmware v1 has no clock).
+  DateTime? lastTimeSync;
 
   bool get isConnected => _device?.isConnected == true;
 
-  /// True once connected to a device exposing the TapSense service.
-  bool get hasWalletService => _commandsChar != null;
+  /// True once connected to a device exposing the UART service.
+  bool get hasWalletService => _rxChar != null;
 
   // ── Pairing-list helpers ───────────────────────────────────────────────────
 
-  /// True if the device advertises the TapSense service UUID.
+  /// True if the device looks like a TapSense wallet (name or service UUID).
   static bool isLikelyWallet(ScanResult r) =>
-      r.advertisementData.serviceUuids.contains(_serviceGuid);
+      r.advertisementData.serviceUuids.contains(_serviceGuid) ||
+      r.advertisementData.advName == advertisedName ||
+      r.device.platformName == advertisedName;
 
   /// Best available name. iOS often reports empty names for nearby devices.
   static String displayName(ScanResult r) {
     final adv = r.advertisementData.advName;
-    if (adv.isNotEmpty) return adv;
-    final platform = r.device.platformName;
-    if (platform.isNotEmpty) return platform;
+    final name = adv.isNotEmpty ? adv : r.device.platformName;
+    if (name == advertisedName) return 'TapSense Wallet ($advertisedName)';
+    if (name.isNotEmpty) return name;
     final id = r.device.remoteId.str;
     return 'Unknown device (${id.length > 8 ? id.substring(0, 8) : id})';
   }
 
   // ── Scan ───────────────────────────────────────────────────────────────────
-  //
-  // No withServices filter and no name filter (Fix #11).
 
   Stream<List<ScanResult>> scan() {
     unawaited(_startScan());
@@ -163,13 +211,7 @@ class WalletBluetooth {
     });
   }
 
-  // ── Connect ────────────────────────────────────────────────────────────────
-  //
-  // Manual pairing (Pairing screen) calls connect(). Once a device turns out
-  // to be a TapSense wallet, its id is remembered and auto-reconnect takes
-  // over: whenever the connection drops, or the app starts, or Bluetooth is
-  // switched back on, the phone reconnects by itself when the wallet is in
-  // range (the OS keeps trying in the background — no scanning needed).
+  // ── Connect / auto-reconnect ───────────────────────────────────────────────
 
   static const _savedIdKey = 'tapsense_wallet_remote_id_v1';
 
@@ -186,11 +228,9 @@ class WalletBluetooth {
 
   Future<bool> connect(BluetoothDevice device) async {
     try {
-      // iOS: connecting while scanning is slower and less reliable.
       if (FlutterBluePlus.isScanningNow) {
         await FlutterBluePlus.stopScan();
       }
-      // Switching to a different wallet: drop the old one first.
       final old = _device;
       if (old != null && old.remoteId != device.remoteId) {
         await disconnect();
@@ -221,7 +261,7 @@ class WalletBluetooth {
     _connSub = null;
     _device = null;
     _wasConnected = false;
-    _clearCharacteristics();
+    _clearConnection();
     if (forget) await _saveWalletId(null);
     dlog('BLE', forget ? 'disconnected and wallet forgotten' : 'disconnected');
   }
@@ -230,8 +270,7 @@ class WalletBluetooth {
   Future<void> forgetWallet() => disconnect(forget: true);
 
   /// Call once at app start (main.dart). Reconnects to the remembered wallet
-  /// now and whenever Bluetooth is switched back on. Never shows a permission
-  /// prompt by itself.
+  /// now and whenever Bluetooth is switched back on.
   Future<void> initAutoReconnect() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -257,8 +296,6 @@ class WalletBluetooth {
   Future<void> _reconnectToSaved() async {
     final id = savedWalletId;
     if (id == null || !_autoReconnect || connected.value) return;
-    // Android 12+: needs the Nearby devices permission, which was granted
-    // when the wallet was first paired. Don't prompt from the background.
     if (PlatformCaps.needsBlePermissionRequest &&
         !await Permission.bluetoothConnect.isGranted) {
       dlog('BLE', 'auto-reconnect skipped: Bluetooth permission not granted');
@@ -271,8 +308,6 @@ class WalletBluetooth {
       _attach(device);
       reconnecting.value = true;
       dlog('BLE', 'auto-reconnect: waiting for wallet $id');
-      // autoConnect: the OS connects whenever the wallet is in range and
-      // keeps doing so after every drop. Returns without waiting.
       await device.connect(autoConnect: true, mtu: null);
     } catch (e, st) {
       reconnecting.value = false;
@@ -280,7 +315,6 @@ class WalletBluetooth {
     }
   }
 
-  /// Listen to one device's connection state (only one listener at a time).
   void _attach(BluetoothDevice device) {
     if (_device?.remoteId == device.remoteId && _connSub != null) return;
     _connSub?.cancel();
@@ -290,11 +324,9 @@ class WalletBluetooth {
       dlog('BLE', 'connection: ${s.name}');
       if (s == BluetoothConnectionState.connected) {
         _wasConnected = true;
-        // Covers auto-reconnects (manual connect() runs setup itself; the
-        // shared future stops it running twice).
         unawaited(_setup(device));
       } else if (s == BluetoothConnectionState.disconnected) {
-        _clearCharacteristics();
+        _clearConnection();
         if (_wasConnected) {
           _wasConnected = false;
           final willRetry = _autoReconnect && savedWalletId == device.remoteId.str;
@@ -308,7 +340,7 @@ class WalletBluetooth {
     });
   }
 
-  /// Discovery + MTU + time sync + status. Safe to call twice at once.
+  /// Discovery + MTU + notifications + IMU ON. Safe to call twice at once.
   Future<bool> _setup(BluetoothDevice device) {
     return _setupFuture ??= _doSetup(device).whenComplete(() => _setupFuture = null);
   }
@@ -316,23 +348,22 @@ class WalletBluetooth {
   Future<bool> _doSetup(BluetoothDevice device) async {
     if (connected.value) return true;
     try {
-      final found = await _discoverServices();
+      // MTU first: with 23 bytes audio uploads are ~10× slower.
+      await requestMtuIfSupported(device, 247);
+      dlog('BLE', 'MTU ${device.mtuNow}');
+
+      final found = await _discoverServices(device);
       if (!found) {
-        dlog('BLE', 'connected, but TapSense service not found on this device');
+        dlog('BLE', 'connected, but the wallet UART service was not found');
         return true; // still "connected" for the pairing screen's purposes
       }
-
-      // Bigger packets for audio (Android only; iOS negotiates by itself).
-      await requestMtuIfSupported(device, 247);
-      audioPayloadSize = (device.mtuNow - 3 - 5).clamp(15, 512).toInt();
-      dlog('BLE', 'MTU ${device.mtuNow} → audio payload $audioPayloadSize bytes');
-
-      await sendTimeSync();
-      await _readStatusOnce();
 
       await _saveWalletId(device.remoteId.str);
       reconnecting.value = false;
       connected.value = true;
+
+      // IMU stream for scan-pose detection (stops on disconnect → resend).
+      await sendRaw('IMU ON');
       return true;
     } catch (e, st) {
       dlogError('BLE', e, st);
@@ -354,110 +385,287 @@ class WalletBluetooth {
     }
   }
 
-  void _clearCharacteristics() {
-    _commandsChar = null;
-    _statusChar = null;
-    _audioChar = null;
+  void _clearConnection() {
+    _rxChar = null;
     connected.value = false;
     batteryPercent.value = null;
+    firmwareInfo.value = null;
+    // Protocol: after a drop, start parsing from a clean state.
+    _buf.clear();
+    if (_audioLeft > 0) dlog('BLE', 'audio upload cut off by disconnect');
+    _audioLeft = 0;
+    _audio = null;
+    receivingAudio.value = false;
+    _resetPose();
   }
 
   // ── Service discovery ──────────────────────────────────────────────────────
 
-  Future<bool> _discoverServices() async {
-    final device = _device;
-    if (device == null) return false;
-
+  Future<bool> _discoverServices(BluetoothDevice device) async {
     final services = await device.discoverServices();
-    dlog('BLE',
-        'services: ${services.map((s) => s.uuid.toString()).join(', ')}');
+    dlog('BLE', 'services: ${services.map((s) => s.uuid.toString()).join(', ')}');
 
-    var found = false;
+    BluetoothCharacteristic? tx;
     for (final service in services) {
       if (service.uuid != _serviceGuid) continue;
-      found = true;
-
       for (final char in service.characteristics) {
-        if (char.uuid == _eventsGuid) {
-          await _subscribe(device, char, (data) {
-            if (data.isEmpty) return;
-            final event = WalletEvent.fromBytes(data);
-            dlog('BLE', 'event: ${event.label}');
-            _eventController.add(event);
-          });
-          dlog('BLE', 'events notifications on');
-        } else if (char.uuid == _commandsGuid) {
-          _commandsChar = char;
-          dlog('BLE',
-              'commands char found (write=${char.properties.write}, '
+        if (char.uuid == _rxGuid) {
+          _rxChar = char;
+          dlog('BLE', 'RX found (write=${char.properties.write}, '
               'writeNoResp=${char.properties.writeWithoutResponse})');
-        } else if (char.uuid == _statusGuid) {
-          _statusChar = char;
-          if (char.properties.notify || char.properties.indicate) {
-            await _subscribe(device, char, _onStatus);
-            dlog('BLE', 'status notifications on');
-          }
-        } else if (char.uuid == _audioGuid) {
-          _audioChar = char;
-          await _subscribe(device, char, (data) {
-            if (data.isNotEmpty) _audioController.add(data);
-          });
-          dlog('BLE', 'audio notifications on');
+        } else if (char.uuid == _txGuid) {
+          tx = char;
         }
       }
     }
-    if (found && _audioChar == null) {
-      dlog('BLE', 'no audio characteristic (older firmware?) — voice sync off');
-    }
-    return found;
-  }
+    if (_rxChar == null || tx == null) return false;
 
-  /// onValueReceived = real notifications only; auto-cancel on disconnect so
-  /// reconnects don't double-listen.
-  Future<void> _subscribe(BluetoothDevice device, BluetoothCharacteristic char,
-      void Function(List<int>) onData) async {
-    final sub = char.onValueReceived.listen(onData);
+    _buf.clear();
+    _audioLeft = 0;
+    final sub = tx.onValueReceived.listen(_onTx);
     device.cancelWhenDisconnected(sub);
-    await char.setNotifyValue(true);
+    await tx.setNotifyValue(true); // board replies with EVT HELLO
+    dlog('BLE', 'TX notifications on');
+    return true;
   }
 
-  // ── Status (battery + notes waiting) ───────────────────────────────────────
+  // ── Incoming byte stream ───────────────────────────────────────────────────
 
-  Future<void> _readStatusOnce() async {
-    final char = _statusChar;
-    if (char == null || !char.properties.read) return;
+  final List<int> _buf = [];
+  int _audioLeft = 0;          // raw audio bytes still expected
+  BytesBuilder? _audio;
+  int _audioCrc = 0;
+  int _audioRate = 16000;
+  int _audioBits = 16;
+  int _audioChannels = 1;
+  DateTime? _audioStartedAt;
+
+  void _onTx(List<int> data) {
+    if (data.isEmpty) return;
+    _buf.addAll(data);
     try {
-      _onStatus(await char.read());
+      while (_buf.isNotEmpty) {
+        if (_audioLeft > 0) {
+          final take = _audioLeft < _buf.length ? _audioLeft : _buf.length;
+          _audio!.add(_buf.sublist(0, take));
+          _buf.removeRange(0, take);
+          _audioLeft -= take;
+          if (_audioLeft > 0) return; // wait for more
+          _finishAudio();
+          continue;
+        }
+        final nl = _buf.indexOf(0x0A);
+        if (nl < 0) {
+          if (_buf.length > 4096) {
+            dlog('BLE', 'dropping ${_buf.length} bytes with no line end');
+            _buf.clear();
+          }
+          return;
+        }
+        final line = ascii
+            .decode(_buf.sublist(0, nl), allowInvalid: true)
+            .replaceAll('\r', '')
+            .trim();
+        _buf.removeRange(0, nl + 1);
+        if (line.isNotEmpty) _handleLine(line);
+      }
     } catch (e, st) {
       dlogError('BLE', e, st);
+      _buf.clear();
+      _audioLeft = 0;
+      receivingAudio.value = false;
     }
   }
 
-  void _onStatus(List<int> data) {
-    if (data.isEmpty) return;
-    final int battery = data[0].clamp(0, 100).toInt();
-    final waiting = data.length > 1 ? data[1] : pendingNotes.value;
-    if (battery != batteryPercent.value || waiting != pendingNotes.value) {
-      dlog('BLE', 'status: battery $battery%, notes waiting $waiting');
+  void _handleLine(String line) {
+    _lineController.add(line);
+    final parts = line.split(' ');
+    final kv = <String, String>{};
+    for (final p in parts) {
+      final i = p.indexOf('=');
+      if (i > 0) kv[p.substring(0, i).toLowerCase()] = p.substring(i + 1);
     }
-    batteryPercent.value = battery;
-    pendingNotes.value = waiting;
+
+    if (parts.first == 'OK') {
+      if (parts.length < 2 || parts[1] != 'PING') dlog('BLE', '<- $line');
+      return;
+    }
+    if (parts.first == 'ERR') {
+      dlog('BLE', 'wallet rejected a command: $line');
+      return;
+    }
+    if (parts.first != 'EVT' || parts.length < 2) {
+      dlog('BLE', '<- (unrecognised) $line');
+      return;
+    }
+
+    switch (parts[1]) {
+      case 'HELLO':
+        firmwareInfo.value =
+            '${kv['name'] ?? 'wallet'} fw ${kv['fw'] ?? '?'} (protocol ${kv['proto'] ?? '?'})';
+        dlog('BLE', 'wallet says hello: ${firmwareInfo.value}');
+        if (kv['proto'] != null && kv['proto'] != '1') {
+          dlog('BLE', 'WARNING: app built for protocol 1, wallet uses ${kv['proto']}');
+        }
+      case 'NFC':
+        final uid = kv['uid'] ?? '?';
+        dlog('BLE', 'card tapped (uid $uid)');
+        _emit(WalletEvent(WalletEventType.terminalTap, DateTime.now(), detail: 'card $uid'));
+      case 'IMU':
+        if (kv.containsKey('error')) {
+          dlog('BLE', 'IMU error ${kv['error']}');
+          return;
+        }
+        final r = double.tryParse(kv['roll'] ?? '');
+        final p = double.tryParse(kv['pitch'] ?? '');
+        final y = double.tryParse(kv['yaw'] ?? '');
+        if (r == null || p == null) return;
+        final reading = ImuReading(r, p, y ?? 0, DateTime.now());
+        imu.value = reading;
+        _onImu(reading);
+      case 'VIB':
+        dlog('BLE', 'buzz finished');
+      case 'AUDIO':
+        _handleAudioLine(parts, kv, line);
+      default:
+        dlog('BLE', '<- $line');
+    }
+  }
+
+  void _handleAudioLine(List<String> parts, Map<String, String> kv, String line) {
+    final what = parts.length > 2 ? parts[2] : '';
+    if (what == 'BEGIN') {
+      final n = int.tryParse(kv['bytes'] ?? '') ?? 0;
+      if (n <= 0) {
+        dlog('BLE', 'bad audio header: $line');
+        return;
+      }
+      _audioLeft = n;
+      _audio = BytesBuilder(copy: false);
+      _audioCrc = int.tryParse(kv['crc32'] ?? '', radix: 16) ?? -1;
+      _audioRate = int.tryParse(kv['rate'] ?? '') ?? 16000;
+      _audioBits = int.tryParse(kv['bits'] ?? '') ?? 16;
+      _audioChannels = int.tryParse(kv['channels'] ?? '') ?? 1;
+      _audioStartedAt = DateTime.now();
+      receivingAudio.value = true;
+      dlog('BLE', 'voice note upload started ($n bytes, $_audioRate Hz)');
+      _emit(WalletEvent(WalletEventType.buttonReleased, DateTime.now(),
+          detail: 'voice note uploading'));
+    } else if (what == 'END') {
+      dlog('BLE', '<- $line');
+    } else if (kv.containsKey('error')) {
+      dlog('BLE', 'wallet recording failed (error ${kv['error']})');
+    } else {
+      dlog('BLE', '<- $line');
+    }
+  }
+
+  void _finishAudio() {
+    receivingAudio.value = false;
+    final pcm = _audio?.takeBytes() ?? Uint8List(0);
+    _audio = null;
+    final secs = (DateTime.now().difference(_audioStartedAt ?? DateTime.now()))
+        .inMilliseconds / 1000;
+    final crc = crc32(pcm);
+    if (_audioCrc >= 0 && crc != _audioCrc) {
+      dlog('BLE', 'voice note CRC mismatch (got ${crc.toRadixString(16)}, '
+          'wallet sent ${_audioCrc.toRadixString(16)}) — discarded');
+      return;
+    }
+    final bytesPerSec = _audioRate * _audioChannels * (_audioBits ~/ 8);
+    final duration = Duration(
+        milliseconds: bytesPerSec == 0 ? 0 : pcm.length * 1000 ~/ bytesPerSec);
+    dlog('BLE', 'voice note received: ${pcm.length} bytes, '
+        '${(duration.inMilliseconds / 1000).toStringAsFixed(1)} s audio, '
+        'upload took ${secs.toStringAsFixed(1)} s, CRC ok');
+    final wav = pcmToWav(pcm,
+        rate: _audioRate, bits: _audioBits, channels: _audioChannels);
+    // Recording ended just before the upload began.
+    final recordedAt = (_audioStartedAt ?? DateTime.now()).subtract(duration);
+    _clipController.add(WalletVoiceClip(wav, recordedAt, duration));
+  }
+
+  /// Standard 44-byte RIFF/WAVE header + PCM.
+  static Uint8List pcmToWav(Uint8List pcm,
+      {int rate = 16000, int bits = 16, int channels = 1}) {
+    final byteRate = rate * channels * bits ~/ 8;
+    final blockAlign = channels * bits ~/ 8;
+    final h = ByteData(44);
+    void str(int o, String s) {
+      for (var i = 0; i < 4; i++) {
+        h.setUint8(o + i, s.codeUnitAt(i));
+      }
+    }
+    str(0, 'RIFF');
+    h.setUint32(4, 36 + pcm.length, Endian.little);
+    str(8, 'WAVE');
+    str(12, 'fmt ');
+    h.setUint32(16, 16, Endian.little);
+    h.setUint16(20, 1, Endian.little); // PCM
+    h.setUint16(22, channels, Endian.little);
+    h.setUint32(24, rate, Endian.little);
+    h.setUint32(28, byteRate, Endian.little);
+    h.setUint16(32, blockAlign, Endian.little);
+    h.setUint16(34, bits, Endian.little);
+    str(36, 'data');
+    h.setUint32(40, pcm.length, Endian.little);
+    return Uint8List.fromList([...h.buffer.asUint8List(), ...pcm]);
+  }
+
+  // ── Scan-pose detector ─────────────────────────────────────────────────────
+
+  DateTime? _lastFlatAt;
+  int _uprightCount = 0;
+  bool _poseFired = false;
+
+  void _resetPose() {
+    _lastFlatAt = null;
+    _uprightCount = 0;
+    _poseFired = false;
+  }
+
+  void _onImu(ImuReading r) {
+    final tilt = r.pitch.abs() > r.roll.abs() ? r.pitch.abs() : r.roll.abs();
+    if (tilt < poseFlatDeg) {
+      if (_uprightCount > 0 || _poseFired) dlog('BLE', 'IMU: back to flat ($r)');
+      _lastFlatAt = r.at;
+      _uprightCount = 0;
+      _poseFired = false;
+      return;
+    }
+    if (tilt < poseUprightDeg) return; // in between: keep current state
+
+    _uprightCount++;
+    if (_uprightCount == 1) dlog('BLE', 'IMU: tilted upright ($r)');
+    final armed = _lastFlatAt != null &&
+        r.at.difference(_lastFlatAt!) <= poseArmWindow;
+    if (!_poseFired && armed && _uprightCount >= poseHoldSamples) {
+      _poseFired = true;
+      dlog('BLE', 'scan pose detected ($r)');
+      _emit(WalletEvent(WalletEventType.scanPose, DateTime.now(), detail: r.toString()));
+    }
+  }
+
+  void _emit(WalletEvent e) {
+    dlog('BLE', 'event: ${e.label}');
+    _eventController.add(e);
   }
 
   // ── Commands ───────────────────────────────────────────────────────────────
 
-  /// Writes a command to the wallet. Returns false if it couldn't be sent.
-  Future<bool> _writeCommand(List<int> bytes, String what) async {
-    final char = _commandsChar;
+  /// Sends one text command (e.g. "PING", "VIB 500", "IMU ON").
+  /// Returns false if it couldn't be sent.
+  Future<bool> sendRaw(String command) async {
+    final char = _rxChar;
     if (char == null) {
-      dlog('BLE', '$what skipped: no commands characteristic');
+      dlog('BLE', '"$command" skipped: wallet not connected');
       return false;
     }
-    // iOS refuses a write type the characteristic doesn't declare.
     final withoutResponse =
         !char.properties.write && char.properties.writeWithoutResponse;
     try {
-      await char.write(bytes, withoutResponse: withoutResponse);
+      await char.write(ascii.encode('$command\n'), withoutResponse: withoutResponse);
+      dlog('BLE', '-> $command');
       return true;
     } catch (e, st) {
       dlogError('BLE', e, st);
@@ -465,45 +673,43 @@ class WalletBluetooth {
     }
   }
 
-  /// Send a raw buzz command: [0x01, pattern].
+  bool _buzzing = false;
+
+  /// Buzz at a level: 0x01 normal, 0x02 near limit, 0x03 over limit.
   Future<void> buzz(int pattern) async {
-    if (await _writeCommand([_opBuzz, pattern], 'buzz')) {
-      dlog('BLE', 'buzz 0x${pattern.toRadixString(16).padLeft(2, '0')} sent');
-      _buzzController.add(pattern);
+    if (_buzzing) return; // don't overlap patterns
+    _buzzing = true;
+    try {
+      bool ok;
+      switch (pattern) {
+        case kBuzzNearLimit:
+          ok = await sendRaw('VIB 200');
+          await Future<void>.delayed(const Duration(milliseconds: 450));
+          ok = await sendRaw('VIB 200') && ok;
+        case kBuzzOverLimit:
+          ok = await sendRaw('VIB 1000');
+        default:
+          ok = await sendRaw('VIB 300');
+      }
+      if (ok) _buzzController.add(pattern);
+    } finally {
+      _buzzing = false;
     }
   }
 
   /// Quick test buzz — fires a single normal buzz.
   Future<void> testBuzz() => buzz(kBuzzNormal);
 
-  /// Set the wallet clock: [0x02, epoch u32] (Unix seconds, UTC).
+  /// Firmware v1 has no clock — nothing to send.
   Future<void> sendTimeSync() async {
-    final now = DateTime.now();
-    final epoch = now.toUtc().millisecondsSinceEpoch ~/ 1000;
-    if (await _writeCommand([_opTimeSync, ..._u32le(epoch)], 'time sync')) {
-      lastTimeSync = now;
-      dlog('BLE', 'time sync sent ($epoch)');
-    }
+    lastTimeSync = DateTime.now();
   }
 
-  /// Ask the wallet for its oldest stored note: [0x03].
-  /// Returns false if the request couldn't be sent.
-  Future<bool> requestNextNote() async {
-    if (_simNotes.isNotEmpty || !isConnected) return _simRequestNext();
-    final ok = await _writeCommand([_opRequestNote], 'request note');
-    if (ok) dlog('BLE', 'request note sent');
-    return ok;
-  }
+  /// Firmware v1 pushes recordings itself; only the simulator uses these.
+  Future<bool> requestNextNote() async => false;
+  Future<bool> deleteNote(int id) async => true;
 
-  /// Delete a note on the wallet after it arrived and checked out: [0x04, id u16].
-  Future<bool> deleteNote(int id) async {
-    if (_simNotes.any((n) => n.id == id)) return _simDelete(id);
-    final ok = await _writeCommand([_opDeleteNote, ..._u16le(id)], 'delete note');
-    if (ok) dlog('BLE', 'delete note $id sent');
-    return ok;
-  }
-
-  // ── Buzz intensity API ─────────────────────────────────────────────────────
+  // ── Buzz by budget ─────────────────────────────────────────────────────────
 
   /// Send buzz based on budget percentage (spent / cap).
   Future<void> sendBuzzForBudget(double spentFraction) async {
@@ -520,21 +726,13 @@ class WalletBluetooth {
   /// Send a specific buzz level directly.
   Future<void> sendBuzzLevel(int level) async {
     if (!isConnected) return;
-    assert(level >= 0x01 && level <= 0x03,
-        'Buzz level must be 0x01, 0x02, or 0x03');
-    await buzz(level);
+    await buzz(level.clamp(kBuzzNormal, kBuzzOverLimit).toInt());
   }
 
-  // ── Testing without firmware (debug menu only) ─────────────────────────────
-  //
-  // A small fake wallet: it answers requestNextNote()/deleteNote() with the
-  // same packets the real firmware sends, so the whole voice-sync flow can be
-  // tested on a phone with no wallet connected.
+  // ── Testing without the wallet (debug menu only) ───────────────────────────
 
-  final List<_SimNote> _simNotes = [];
-  int _simNextId = 1;
-
-  /// Pretend the wallet sent an event byte (0x01–0x04).
+  /// Pretend the wallet sent an event: 0x01 card removed, 0x02 card tapped,
+  /// 0x03 button pressed, 0x04 button released, 0x05 scan pose.
   void debugSimulateEvent(int eventByte) {
     final event = WalletEvent.fromBytes([eventByte]);
     dlog('BLE', 'SIMULATED event: ${event.label}');
@@ -547,60 +745,22 @@ class WalletBluetooth {
     _buzzController.add(pattern);
   }
 
-  /// Pretend the wallet recorded [wav] (a complete WAV file) and is holding it.
-  /// pendingNotes goes up, which makes WalletVoiceSync download it.
+  /// Pretend the wallet uploaded [wav] (a complete WAV file).
   void debugSimulateVoiceNote(Uint8List wav, {DateTime? recordedAt}) {
-    final ts = recordedAt == null
-        ? DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000
-        : recordedAt.toUtc().millisecondsSinceEpoch ~/ 1000;
-    _simNotes.add(_SimNote(_simNextId++, ts, wav));
     dlog('BLE', 'SIMULATED wallet voice note (${wav.length} bytes)');
-    pendingNotes.value = _simNotes.length;
+    _clipController.add(WalletVoiceClip(
+        wav, recordedAt ?? DateTime.now(), const Duration(seconds: 3)));
   }
 
   /// Pretend the wallet reported this battery level.
   void debugSimulateBattery(int pct) {
     dlog('BLE', 'SIMULATED battery $pct%');
-    _onStatus([pct, pendingNotes.value]);
+    batteryPercent.value = pct.clamp(0, 100).toInt();
   }
 
-  Future<bool> _simRequestNext() async {
-    // Let the caller start listening before packets arrive.
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    if (_simNotes.isEmpty) {
-      _audioController.add([pktHeader, ..._u16le(noNotesId), ..._u32le(0), ..._u32le(0)]);
-      return true;
-    }
-    final n = _simNotes.first;
-    _audioController.add(
-        [pktHeader, ..._u16le(n.id), ..._u32le(n.ts), ..._u32le(n.bytes.length)]);
-    final size = audioPayloadSize < 100 ? 239 : audioPayloadSize;
-    var seq = 0;
-    for (var off = 0; off < n.bytes.length; off += size) {
-      final end = (off + size).clamp(0, n.bytes.length).toInt();
-      _audioController.add(
-          [pktData, ..._u16le(n.id), ..._u16le(seq), ...n.bytes.sublist(off, end)]);
-      seq++;
-      if (seq % 25 == 0) {
-        await Future<void>.delayed(const Duration(milliseconds: 1));
-      }
-    }
-    _audioController.add([pktEnd, ..._u16le(n.id), ..._u32le(crc32(n.bytes))]);
-    return true;
-  }
-
-  bool _simDelete(int id) {
-    _simNotes.removeWhere((n) => n.id == id);
-    dlog('BLE', 'SIMULATED delete note $id');
-    pendingNotes.value = _simNotes.length;
-    return true;
-  }
-
-  // ── Little-endian helpers ───────────────────────────────────────────────────
-
-  static List<int> _u16le(int v) => [v & 0xFF, (v >> 8) & 0xFF];
-  static List<int> _u32le(int v) =>
-      [v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, (v >> 24) & 0xFF];
+  /// Feed raw bytes into the parser as if they came from the wallet.
+  @visibleForTesting
+  void debugFeed(List<int> bytes) => _onTx(bytes);
 
   void dispose() {
     _connSub?.cancel();
@@ -608,24 +768,19 @@ class WalletBluetooth {
     _eventController.close();
     _buzzController.close();
     _audioController.close();
+    _clipController.close();
+    _lineController.close();
   }
-}
-
-class _SimNote {
-  _SimNote(this.id, this.ts, this.bytes);
-  final int id;
-  final int ts;
-  final Uint8List bytes;
 }
 
 // ── Wallet events ──────────────────────────────────────────────────────────────
 
 enum WalletEventType {
   cardRemoved,
-  terminalTap,    // 0x02: payment (NFC) field detected by the coil
+  terminalTap,    // card tapped on the wallet's NFC reader (EVT NFC)
   buttonPressed,
-  buttonReleased,
-  scanPose,       // 0x05: IMU saw the "phone raised to scan a QR" pose
+  buttonReleased, // also sent when a voice note starts uploading
+  scanPose,       // IMU: wallet tilted upright to scan a QR
   unknown,
 }
 
@@ -633,10 +788,14 @@ class WalletEvent {
   final WalletEventType type;
   final DateTime timestamp;
 
-  WalletEvent(this.type, this.timestamp);
+  /// Extra info, e.g. the card UID or the IMU angles.
+  final String? detail;
 
+  WalletEvent(this.type, this.timestamp, {this.detail});
+
+  /// Used by the simulators (old event byte codes).
   factory WalletEvent.fromBytes(List<int> data) {
-    final type = switch (data[0]) {
+    final type = switch (data.isEmpty ? 0 : data[0]) {
       0x01 => WalletEventType.cardRemoved,
       0x02 => WalletEventType.terminalTap,
       0x03 => WalletEventType.buttonPressed,
@@ -649,9 +808,9 @@ class WalletEvent {
 
   String get label => switch (type) {
     WalletEventType.cardRemoved    => 'Card removed',
-    WalletEventType.terminalTap    => 'Payment field detected',
+    WalletEventType.terminalTap    => 'Card tapped on wallet',
     WalletEventType.buttonPressed  => 'Wallet button pressed (recording)',
-    WalletEventType.buttonReleased => 'Wallet button released',
+    WalletEventType.buttonReleased => 'Voice note sent from wallet',
     WalletEventType.scanPose       => 'Scan pose detected',
     WalletEventType.unknown        => 'Unknown event',
   };

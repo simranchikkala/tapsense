@@ -101,8 +101,11 @@ class AppNotifications {
         body: 'Your TapSense wallet is at $pct%. Charge it with USB-C soon.',
       );
 
-  static Future<void> qrScanned(String merchant) => notify(
+    static Future<void> qrScanned(String merchant, {String? appLabel}) => notify(
         'QR scanned',
-        body: merchant.isEmpty ? 'Payment QR scanned.' : 'Paying $merchant',
+        body: '${merchant.isEmpty ? 'Payment QR scanned' : 'Paying $merchant'}'
+            '${appLabel != null ? ' in $appLabel' : ''}. '
+            'Confirm it in TapSense after paying.',
+        route: '/voice-review',
       );
 }

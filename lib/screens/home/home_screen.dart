@@ -21,6 +21,7 @@ import 'package:tapsense/services/budget_service.dart';
 import 'package:tapsense/services/voice_drafts.dart';
 import 'package:tapsense/widgets/battery_badge.dart';
 import 'package:tapsense/widgets/voice_log_button.dart';
+import 'package:tapsense/services/ai_consent.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -78,6 +79,9 @@ class _HomeScreenState extends State<HomeScreen> {
             backgroundColor: kAccent,
             duration: const Duration(seconds: 2),
           ));
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) AiConsent.askIfNeeded(context);
+            });
       }
     });
   }

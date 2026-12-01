@@ -3,7 +3,17 @@ import 'package:go_router/go_router.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:tapsense/app/theme.dart';
 import 'package:tapsense/services/app_notifications.dart';
+import 'package:tapsense/services/debug_log.dart';
+import 'package:tapsense/services/payment_apps.dart';
 import 'package:tapsense/services/qr_parser.dart';
+import 'package:tapsense/services/voice_drafts.dart';
+
+// Pay first, log later:
+//   scan QR → open the payment app (remembered one, or "Pay with…" chooser)
+//   → a QR draft (merchant / amount from the QR) waits in the review queue
+//   → after paying, the user confirms it from Home → drafts card.
+// Bank apps can't receive the QR from TapSense, so the user scans it again
+// in the bank app.
 
 class ScannerScreen extends StatefulWidget {
   const ScannerScreen({super.key});
@@ -16,27 +26,54 @@ class _ScannerScreenState extends State<ScannerScreen> {
   final MobileScannerController _controller = MobileScannerController();
   bool _scanned = false;
 
-  void _onDetect(BarcodeCapture capture) {
+  Future<void> _onDetect(BarcodeCapture capture) async {
     if (_scanned) return;
     final barcode = capture.barcodes.firstOrNull;
     if (barcode?.rawValue == null) return;
 
     _scanned = true;
-    _controller.stop();
+    await _controller.stop();
 
     final raw = barcode!.rawValue!;
     final result = QrParser.parse(raw);
+    final merchant = result.merchantName ?? '';
+    dlog('QR', 'scanned: ${merchant.isEmpty ? '(no merchant)' : merchant}'
+        ' amount=${result.amount}');
 
-    // "QR scanned" notification (Wallet Activity → Notifications)
-    AppNotifications.qrScanned(result.merchantName ?? '');
+    if (!mounted) return;
 
-    context.push('/confirm-log', extra: {
-      'triggerType': 'qr_scan',
-      'merchantName': result.merchantName,
-      'merchantUen': result.merchantUen,
-      'amount': result.amount,
-      'rawQr': raw,
-    });
+    // 1 — Pay first: open the bank / payment app
+    final appLabel = await PaymentApps.openForPayment(context);
+
+    if (appLabel == null) {
+      // Chooser cancelled (or no app could be opened) → back to scanning
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('No payment app opened. Scan again when ready.'),
+      ));
+      _scanned = false;
+      await _controller.start();
+      return;
+    }
+
+    // 2 — Log later: draft in the review queue
+    final amount = result.amount == null
+        ? null
+        : double.tryParse(result.amount.toString())?.abs();
+    await VoiceDrafts.instance.add(VoiceDraft(
+      id: 'qr_${DateTime.now().millisecondsSinceEpoch}',
+      recordedAt: DateTime.now(),
+      kind: 'qr',
+      merchant: merchant.isEmpty ? null : merchant,
+      amount: amount,
+      paymentMode: 'sgqr',
+      appLabel: appLabel,
+    ));
+
+    // App is now in the background → this shows as a phone notification
+    await AppNotifications.qrScanned(merchant, appLabel: appLabel);
+
+    if (mounted) context.pop();
   }
 
   @override
@@ -117,7 +154,7 @@ class _ScannerScreenState extends State<ScannerScreen> {
             bottom: 60, left: 0, right: 0,
             child: Column(children: [
               const Text(
-                'Point at an SGQR or PayNow code',
+                'Scan to pay: your bank app opens next,\nthen confirm the spend in TapSense',
                 style: TextStyle(color: kTextPrimary, fontSize: 14),
                 textAlign: TextAlign.center,
               ),

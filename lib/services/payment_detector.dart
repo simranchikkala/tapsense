@@ -198,7 +198,15 @@ class PaymentDetector {
     dlog('QR_DETECT', 'QR payment detected: ${hit.label}');
     WalletActivity.instance
         .record(type: 'qrPayment', label: 'QR payment detected (${hit.label})');
-
+        // Already drafted by the in-app scanner? Don't make a duplicate.
+    final alreadyDrafted = VoiceDrafts.instance.drafts.value.any((d) =>
+        d.isQr &&
+        poseAt.difference(d.recordedAt).abs() < const Duration(minutes: 3));
+    if (alreadyDrafted) {
+      dlog('QR_DETECT', 'draft already exists from in-app scan — skipped');
+      await _buzzByBudget();
+      return;
+    }
     await VoiceDrafts.instance.add(VoiceDraft(
       id: 'qr_${poseAt.millisecondsSinceEpoch}',
       recordedAt: poseAt,

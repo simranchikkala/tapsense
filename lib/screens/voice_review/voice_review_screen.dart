@@ -14,7 +14,6 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:tapsense/app/theme.dart';
-import 'package:tapsense/config/env.dart';
 import 'package:tapsense/models/category.dart';
 import 'package:tapsense/services/ai_service.dart';
 import 'package:tapsense/services/debug_log.dart';
@@ -330,7 +329,7 @@ class _VoiceReviewScreenState extends State<VoiceReviewScreen> {
         ),
         const SizedBox(height: 12),
         Row(children: [
-          if (unread && Env.geminiApiKey.isNotEmpty)
+          if (unread && AiService.aiAvailable)
             TextButton.icon(
               onPressed: reparsing ? null : () => _reparse(d),
               icon: reparsing

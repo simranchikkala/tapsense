@@ -3,24 +3,22 @@
 // Weekly digest AI service.
 //
 // Priority order:
-//   1. Gemini Flash (free tier, university access)
-//   2. OpenAI gpt-3.5-turbo (cheapest fallback)
-//   3. Built-in rule-based summary (no API key needed)
-//
-// To enable Gemini: set GEMINI_API_KEY in your .env / app config.
-// To enable OpenAI: set OPENAI_API_KEY in your .env / app config.
-//
-// For now both keys default to '' — the service falls through to the
-// built-in summary so the app works without any API key.
-// Drop in your key when you get stipend / uni access.
+//   1. Gemini — through the Supabase Edge Function "gemini" (the key lives on
+//      the server, never in the app). If GEMINI_API_KEY is set in env.json the
+//      app calls Google directly instead — use that for local testing only,
+//      never in a store build.
+//   2. OpenAI gpt-3.5-turbo (only if _openaiKey is set — leave it empty)
+//   3. Built-in rule-based summary / parser (always works, no AI)
 
 import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:tapsense/models/transaction.dart';
 import 'package:tapsense/models/category.dart';
 import 'package:tapsense/config/env.dart';
 import 'package:tapsense/services/debug_log.dart';
+import 'package:tapsense/services/ai_consent.dart';
 
 /// Result of parsing a voice log.
 class VoiceSpend {
@@ -110,6 +108,16 @@ class AiService {
   // Gemini key comes from env.json → Env.geminiApiKey (used in _callGemini).
   static const _openaiKey  = '';   // e.g. 'sk-...'
 
+  /// True when Gemini may be used: the user said yes to AI (Settings → AI)
+  /// AND there is a way to reach it — a dev key in env.json, or a signed-in
+  /// user (the server-side "gemini" function checks the login).
+  /// When false, voice notes use the built-in parser / manual entry and the
+  /// weekly insights use the built-in summary.
+  static bool get aiAvailable =>
+      AiConsent.granted &&
+      (Env.geminiApiKey.isNotEmpty ||
+          Supabase.instance.client.auth.currentSession != null);
+
   // ── Public entry point ────────────────────────────────────────────────────────
   /// Returns a 3-5 sentence natural-language digest of the past 7 days.
   static Future<String> weeklyDigest(List<Transaction> weekTxs) async {
@@ -120,7 +128,7 @@ class AiService {
 
     final prompt = _buildPrompt(weekTxs);
 
-    if (Env.geminiApiKey.isNotEmpty) {
+    if (aiAvailable) {
       final result = await _callGemini(prompt, maxTokens: 1024);
       if (result != null) return result;
     }
@@ -181,7 +189,15 @@ By category: $catSummary
     int maxTokens = 1024,
     Duration timeout = const Duration(seconds: 20),
   }) async {
-    if (Env.geminiApiKey.isEmpty) return null;
+    if (Env.geminiApiKey.isEmpty) {
+      return _callGeminiProxy(prompt,
+          extraParts: extraParts,
+          jsonOutput: jsonOutput,
+          temperature: temperature,
+          maxTokens: maxTokens,
+          timeout: timeout);
+    }
+    // Dev only: direct call with the key from env.json.
     try {
       final url = Uri.parse(
           'https://generativelanguage.googleapis.com/v1beta/models/'
@@ -234,15 +250,47 @@ By category: $catSummary
     return null;
   }
 
+  /// Release path: Supabase Edge Function "gemini" holds the key and model.
+  /// supabase_flutter sends the user's login token automatically.
+  static Future<String?> _callGeminiProxy(
+    String prompt, {
+    required List<Map<String, dynamic>> extraParts,
+    required bool jsonOutput,
+    required double temperature,
+    required int maxTokens,
+    required Duration timeout,
+  }) async {
+    final client = Supabase.instance.client;
+    if (client.auth.currentSession == null) return null;
+    try {
+      final res = await client.functions.invoke('gemini', body: {
+        'prompt': prompt,
+        'extraParts': extraParts,
+        'jsonOutput': jsonOutput,
+        'temperature': temperature,
+        'maxTokens': maxTokens,
+      }).timeout(timeout);
+      final data = res.data;
+      final text = (data is Map) ? data['text']?.toString().trim() : null;
+      if (text != null && text.isNotEmpty) return text;
+      dlog('AI', 'gemini function returned no text (HTTP ${res.status}): $data');
+    } on FunctionException catch (e) {
+      dlog('AI', 'gemini function HTTP ${e.status}: ${e.details}');
+    } catch (e, st) {
+      dlogError('AI', e, st);
+    }
+    return null;
+  }
+
   // ── Voice log parsing ─────────────────────────────────────────────────────────
 
   /// Turns a spoken sentence like "six fifty for chicken rice at the hawker
   /// centre, paid cash" into amount / merchant / category / payment mode.
-  /// Uses Gemini when a key is set, otherwise (or on failure) a simple
+  /// Uses Gemini when available, otherwise (or on failure) a simple
   /// built-in parser, so voice logging always works.
   static Future<VoiceSpend> parseSpend(String transcript) async {
     final fallback = VoiceSpend.basic(transcript);
-    if (Env.geminiApiKey.isEmpty || transcript.trim().isEmpty) return fallback;
+    if (!aiAvailable || transcript.trim().isEmpty) return fallback;
 
     final cats = kCategories.map((c) => '${c.id} (${c.name})').join(', ');
     final prompt = '''
@@ -269,11 +317,11 @@ Rules:
   static const voicePlaceholder = '(voice note — tap to play)';
 
   /// Wallet voice notes: sends the WAV itself to Gemini, which transcribes
-  /// and extracts the spend in one call. No key / failure → empty draft the
+  /// and extracts the spend in one call. No AI / failure → empty draft the
   /// user fills in by hand (they can still play the recording).
   static Future<VoiceSpend> parseSpendAudio(File wav) async {
     final empty = VoiceSpend(transcript: voicePlaceholder);
-    if (Env.geminiApiKey.isEmpty) return empty;
+    if (!aiAvailable) return empty;
 
     final bytes = await wav.readAsBytes();
     final cats = kCategories.map((c) => '${c.id} (${c.name})').join(', ');

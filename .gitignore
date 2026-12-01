@@ -53,6 +53,8 @@ tapsense-release.jks
 
 # --- TapSense: secrets & signing (never commit) ---
 env.json
+env.release.json
+env.test.json
 *.p8
 *.p12
 *.cer
@@ -75,3 +77,5 @@ ios/build/
 *.gcode.3mf
 
 
+
+android/build/

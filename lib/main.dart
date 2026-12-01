@@ -17,8 +17,9 @@ import 'package:tapsense/services/voice_drafts.dart';
 import 'package:tapsense/services/wallet_voice_sync.dart';
 import 'package:tapsense/services/payment_apps.dart';
 import 'package:tapsense/services/bluetooth_service.dart';
-import 'package:tapsense/services/local_notifications.dart'; // NEW
-import 'package:tapsense/services/payment_detector.dart';    // NEW
+import 'package:tapsense/services/local_notifications.dart'; 
+import 'package:tapsense/services/payment_detector.dart';    
+import 'package:tapsense/services/ai_consent.dart';
 
 
 // ── Background message handler (must be top-level, not a class method) ────────
@@ -84,6 +85,8 @@ void main() async {
   // Register FCM token with Supabase once the user is signed in.
   // FcmService listens to auth state changes and handles this automatically.
   FcmService.init();
+
+  await AiConsent.load();
 
   dlog('APP', 'started on ${defaultTargetPlatform.name}');
 

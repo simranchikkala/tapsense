@@ -51,7 +51,7 @@ class DefaultFirebaseOptions {
 
   static const FirebaseOptions android = FirebaseOptions(
     apiKey: 'AIzaSyCL5ElMrlsfYWacByw0hMjy4Xp1A07CcXs',
-    appId: '1:85779014041:android:39598ce9c5e64db8a2f308',
+    appId: '1:85779014041:android:d6acb5341b15108ea2f308',
     messagingSenderId: '85779014041',
     projectId: 'tapsense-b1cfa',
     storageBucket: 'tapsense-b1cfa.firebasestorage.app',
@@ -66,7 +66,7 @@ class DefaultFirebaseOptions {
   );
   static const FirebaseOptions macos = FirebaseOptions(
     apiKey: 'AIzaSyAlkqMJKXOUNn_-vxOWt_NZwnw6A75CEKk',
-    appId: '1:85779014041:ios:49646d19d4d825e8a2f308',
+    appId: '1:85779014041:ios:764dcd7c6c70a215a2f308',
     messagingSenderId: '85779014041',
     projectId: 'tapsense-b1cfa',
     storageBucket: 'tapsense-b1cfa.firebasestorage.app',

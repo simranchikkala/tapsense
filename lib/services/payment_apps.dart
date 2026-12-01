@@ -194,22 +194,29 @@ class PaymentApps {
     }
   }
 
-  /// After a QR spend is logged: open the remembered app, or ask which one.
-  static Future<void> offerAfterScan(BuildContext context) async {
-    if (!supported) return;
+  /// Opens the remembered payment app, or asks which one ("Just once" /
+  /// "Always"). Returns the app's name if one was opened, null if the user
+  /// cancelled or nothing could be opened.
+  static Future<String?> openForPayment(BuildContext context) async {
+    if (!supported) return null;
     final remembered = saved.value;
     if (remembered != null) {
-      if (await launch(remembered.package)) return;
+      if (await launch(remembered.package)) return remembered.label;
       // Uninstalled since → forget it and ask again.
       await remember(null);
     }
-    if (!context.mounted) return;
+    if (!context.mounted) return null;
     final pick = await showPaymentAppPicker(context);
-    if (pick == null) return;
+    if (pick == null) return null;
     if (pick.always) {
       await remember(PaymentAppChoice(pick.app.package, pick.app.label));
     }
-    await launch(pick.app.package);
+    return await launch(pick.app.package) ? pick.app.label : null;
+  }
+
+  /// Older flow (pay after logging). Kept so existing calls still compile.
+  static Future<void> offerAfterScan(BuildContext context) async {
+    await openForPayment(context);
   }
 }
 

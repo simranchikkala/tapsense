@@ -1,53 +1,88 @@
+import java.io.FileInputStream
+import java.util.Properties
+import com.google.firebase.crashlytics.buildtools.gradle.CrashlyticsExtension
+
 plugins {
     id("com.android.application")
     id("com.google.gms.google-services")
+    id("com.google.firebase.crashlytics")
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// ── Release signing ─────────────────────────────────────────────────────────
+// On your laptop: values come from android/key.properties (git-ignored).
+// On Codemagic/CI: the same names as environment variables are used instead.
+val keystoreProperties = Properties().apply {
+    val f = rootProject.file("key.properties")
+    if (f.exists()) FileInputStream(f).use { load(it) }
+}
+fun signingValue(propName: String, envName: String): String? =
+    System.getenv(envName) ?: keystoreProperties.getProperty(propName)
+
+val releaseStoreFile = signingValue("storeFile", "STORE_FILE")
+
 android {
     namespace = "com.tapsense.app"
-    compileSdk = flutter.compileSdkVersion
+    // Google Play requires targetSdk 36; compileSdk must be at least that.
+    compileSdk = maxOf(flutter.compileSdkVersion, 36)
     ndkVersion = "30.0.16248370"
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 
     defaultConfig {
-        applicationId = "com.tapsense.app"
+        applicationId = "com.tapsensesg.app" // never change after the first Play upload
         minSdk = flutter.minSdkVersion
-        targetSdk = flutter.targetSdkVersion
-        versionCode = flutter.versionCode
+        targetSdk = 36
+        versionCode = flutter.versionCode   // from pubspec.yaml  version: x.y.z+CODE
         versionName = flutter.versionName
     }
 
     signingConfigs {
         create("release") {
-            keyAlias     = System.getenv("KEY_ALIAS")     ?: project.findProperty("KEY_ALIAS").toString()
-            keyPassword  = System.getenv("KEY_PASSWORD")  ?: project.findProperty("KEY_PASSWORD").toString()
-            storeFile    = file(System.getenv("STORE_FILE") ?: project.findProperty("STORE_FILE").toString())
-            storePassword = System.getenv("STORE_PASSWORD") ?: project.findProperty("STORE_PASSWORD").toString()
+            if (releaseStoreFile != null) {
+                storeFile = file(releaseStoreFile)
+                storePassword = signingValue("storePassword", "STORE_PASSWORD")
+                keyAlias = signingValue("keyAlias", "KEY_ALIAS")
+                keyPassword = signingValue("keyPassword", "KEY_PASSWORD")
+            }
         }
     }
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("release")
+            // Falls back to the debug key if key.properties is missing, so
+            // `flutter run --release` still works — but Play will reject that
+            // build. Always check key.properties exists before uploading.
+            signingConfig = if (releaseStoreFile != null)
+                signingConfigs.getByName("release")
+            else
+                signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+                    release {
+            signingConfig = if (releaseStoreFile != null)
+                signingConfigs.getByName("release")
+            else
+                signingConfigs.getByName("debug")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            configure<CrashlyticsExtension> {
+                mappingFileUploadEnabled = false   // breaks on Gradle 9
+            }
         }
-    }
-
-    
-    compileOptions {
-          isCoreLibraryDesugaringEnabled = true
-          sourceCompatibility = JavaVersion.VERSION_17   // keep whatever you have
-          targetCompatibility = JavaVersion.VERSION_17   // keep whatever you have
+        }
     }
 }
 
@@ -62,6 +97,7 @@ flutter {
 }
 
 dependencies {
-    implementation("com.google.android.play:core:1.10.3")
+    // play:core removed — it is not allowed with targetSdk 34+ (Play rejects it).
+    // Its missing-class warnings are silenced in proguard-rules.pro instead.
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }

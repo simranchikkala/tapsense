@@ -1,7 +1,7 @@
 name: tapsense
 description: Smart wallet companion app
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.0+3
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -30,6 +30,8 @@ dependencies:
   just_audio: ^0.10.6
   path_provider: ^2.1.6
   flutter_local_notifications: 19.4.0
+  url_launcher: ^6.3.3
+  cupertino_icons: ^2.0.0
 
 flutter:
   uses-material-design: true
