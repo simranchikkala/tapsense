@@ -31,7 +31,7 @@ class TransactionService {
     for (final tx in unsynced) {
       try {
         await _client.from('transactions').insert(tx.toMap());
-        await LocalDb.markSynced(tx.createdAt.toIso8601String());
+        await LocalDb.markSynced(tx.toMap()['created_at'] as String);
       } catch (_) {
         break;
       }
@@ -53,9 +53,6 @@ class TransactionService {
     }
   }
 
-  /// Returns total spend for today as a positive number (absolute value of debits).
-  /// Amounts are stored as negative for debits, positive for credits.
-  /// Use [includedCredits] to get net balance instead.
   static Future<double> todayTotal(String userId,
       {bool includeCredits = false}) async {
     final now = DateTime.now();
@@ -73,18 +70,17 @@ class TransactionService {
       for (final row in (data as List)) {
         final amt = (row['amount'] as num).toDouble();
         if (amt < 0) {
-          spendTotal += amt.abs(); // accumulate spend as positive
+          spendTotal += amt.abs();
         } else {
           creditTotal += amt;
         }
       }
-      // Return spend (positive) or net (spend - credits)
       return includeCredits ? (spendTotal - creditTotal) : spendTotal;
     } catch (_) {
       final local = await LocalDb.getAll(userId);
       double spendTotal = 0;
       for (final t in local) {
-        if (t.createdAt.isAfter(startLocal) && t.amount < 0) {
+        if (!t.createdAt.isBefore(startLocal) && t.amount < 0) {
           spendTotal += t.amount.abs();
         }
       }
@@ -92,11 +88,9 @@ class TransactionService {
     }
   }
 
-  /// Returns total spend for the current calendar month as a positive number.
   static Future<double> monthTotal(String userId) async {
     final now = DateTime.now();
-    final startOfMonth = DateTime(now.year, now.month, 1);
-    final startUtc = startOfMonth.toUtc().toIso8601String();
+    final startUtc = DateTime(now.year, now.month, 1).toUtc().toIso8601String();
     try {
       final data = await _client
           .from('transactions')
@@ -115,12 +109,10 @@ class TransactionService {
     }
   }
 
-  /// Returns total spend for the current month broken down by category_id.
   static Future<Map<String, double>> monthTotalByCategory(
       String userId) async {
     final now = DateTime.now();
-    final startOfMonth = DateTime(now.year, now.month, 1);
-    final startUtc = startOfMonth.toUtc().toIso8601String();
+    final startUtc = DateTime(now.year, now.month, 1).toUtc().toIso8601String();
     try {
       final data = await _client
           .from('transactions')
@@ -131,7 +123,7 @@ class TransactionService {
       final Map<String, double> totals = {};
       for (final row in (data as List)) {
         final amt = (row['amount'] as num).toDouble();
-        if (amt >= 0) continue; // skip credits
+        if (amt >= 0) continue;
         final cat = (row['category_id'] as String?) ?? 'other';
         totals[cat] = (totals[cat] ?? 0) + amt.abs();
       }
