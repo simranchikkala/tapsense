@@ -20,6 +20,7 @@ import 'package:tapsense/services/bluetooth_service.dart';
 import 'package:tapsense/services/local_notifications.dart'; 
 import 'package:tapsense/services/payment_detector.dart';    
 import 'package:tapsense/services/ai_consent.dart';
+import 'package:tapsense/services/currency_service.dart';
 
 
 // ── Background message handler (must be top-level, not a class method) ────────
@@ -88,6 +89,15 @@ void main() async {
 
   await AiConsent.load();
 
+  await Currency.load();
+  Supabase.instance.client.auth.onAuthStateChange.listen((state) {
+    if (state.event == AuthChangeEvent.signedIn) {
+      Currency.load();
+    } else if (state.event == AuthChangeEvent.signedOut) {
+      Currency.reset();
+    }
+  });
+
   dlog('APP', 'started on ${defaultTargetPlatform.name}');
 
   runApp(const TapSenseApp());
@@ -119,6 +129,7 @@ class _TapSenseAppState extends State<TapSenseApp> {
       darkTheme: buildDarkTheme(),
       themeMode: themeNotifier.mode,
       routerConfig: appRouter,
+      builder: (context, child) => CurrencyScope(child: child!),
     );
   }
 }

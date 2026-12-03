@@ -16,6 +16,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:tapsense/app/theme.dart';
 import 'package:tapsense/models/category.dart';
 import 'package:tapsense/services/ai_service.dart';
+import 'package:tapsense/services/currency_service.dart';
 import 'package:tapsense/services/debug_log.dart';
 import 'package:tapsense/services/voice_drafts.dart';
 import 'package:tapsense/services/wallet_voice_sync.dart';
@@ -244,7 +245,7 @@ class _VoiceReviewScreenState extends State<VoiceReviewScreen> {
     final qrOnly = d.isQr && !d.hasAudio;
 
     final title = d.amount != null
-        ? 'S\$ ${d.amount!.toStringAsFixed(2)}'
+        ? '${Currency.format(d.amount!, space: true)}'
             '${d.merchant != null ? ' · ${d.merchant}' : ''}'
         : d.merchant ??
             (d.isQr

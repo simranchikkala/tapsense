@@ -6,15 +6,12 @@
 //   2. shows the in-app banner at the top of the screen
 //   3. bumps [changes] so open screens refresh
 //
-// Call the helper that matches what happened, e.g.
-//   AppNotifications.qrScanned('Hawker Centre');
-//   AppNotifications.voiceLogRecorded('S\$6.50 at Hawker Centre');
-//   AppNotifications.categoryOverBudget('Food', spent: 120, cap: 100);
 // Device taps are recorded automatically by WalletActivity.
 
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'currency_service.dart';
 import 'debug_log.dart';
 import 'fcm_service.dart';
 import 'local_notifications.dart';
@@ -60,8 +57,6 @@ class AppNotifications {
     }
   }
 
-  // ── The four TapSense notification types ──────────────────────────────────
-
   static Future<void> deviceTapped() => notify(
         'Device tapped by card activation',
         body: 'Your TapSense wallet detected a card tap.',
@@ -91,8 +86,8 @@ class AppNotifications {
   }) =>
       notify(
         'Category over budget',
-        body: '$category: S\$${spent.toStringAsFixed(2)} of '
-            'S\$${cap.toStringAsFixed(2)} used.',
+        body: '$category: ${Currency.format(spent)} of '
+            '${Currency.format(cap)} used.',
         showBanner: showBanner,
       );
 
@@ -101,7 +96,7 @@ class AppNotifications {
         body: 'Your TapSense wallet is at $pct%. Charge it with USB-C soon.',
       );
 
-    static Future<void> qrScanned(String merchant, {String? appLabel}) => notify(
+  static Future<void> qrScanned(String merchant, {String? appLabel}) => notify(
         'QR scanned',
         body: '${merchant.isEmpty ? 'Payment QR scanned' : 'Paying $merchant'}'
             '${appLabel != null ? ' in $appLabel' : ''}. '

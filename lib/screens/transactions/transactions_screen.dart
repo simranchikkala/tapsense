@@ -16,6 +16,7 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:tapsense/app/theme.dart';
 import 'package:tapsense/models/category.dart';
+import 'package:tapsense/services/currency_service.dart';
 
 class TransactionsScreen extends StatefulWidget {
   const TransactionsScreen({super.key});
@@ -284,7 +285,7 @@ class _TransactionsScreenState extends State<TransactionsScreen> {
     final textM   = dark ? kTextMuted     : kTextMutedLight;
 
     final rows    = _filtered;
-    final fmt     = NumberFormat.currency(symbol: 'S\$', decimalDigits: 2);
+    final fmt     = NumberFormat.currency(symbol: Currency.symbol, decimalDigits: Currency.decimals);
     final youOwe  = _oweTotal('you_owe');
     final theyOwe = _oweTotal('they_owe');
 
@@ -662,8 +663,8 @@ class _TxCard extends StatelessWidget {
         : (dark ? kError   : kErrorLight);
 
     final amtLabel = isPositive
-        ? '+S\$ ${displayAmount.toStringAsFixed(2)}'
-        : '-S\$ ${displayAmount.abs().toStringAsFixed(2)}';
+        ? '+${Currency.format(displayAmount, space: true)}'
+        : '-${Currency.format(displayAmount.abs(), space: true)}';
 
     final merchant = (row['merchant_name'] as String?)?.isNotEmpty == true
         ? row['merchant_name'] as String

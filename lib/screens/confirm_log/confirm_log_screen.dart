@@ -14,6 +14,7 @@ import 'package:tapsense/models/category.dart';
 import 'package:tapsense/models/transaction.dart';
 import 'package:tapsense/services/app_notifications.dart';
 import 'package:tapsense/services/budget_service.dart';
+import 'package:tapsense/services/currency_service.dart';
 import 'package:tapsense/services/payment_apps.dart';
 import 'package:tapsense/services/transaction_service.dart';
 
@@ -328,14 +329,14 @@ class _ConfirmLogScreenState extends State<ConfirmLogScreen> {
             const SizedBox(height: 20),
 
             // ── Amount ────────────────────────────────────────────────────
-            _Label('Amount (S\$)', textM),
+            _Label('Amount (${Currency.symbol})', textM),
             const SizedBox(height: 6),
             TextField(
               controller: _amountCtrl,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
               style: TextStyle(
                   color: kError, fontSize: 28, fontWeight: FontWeight.w800),
-              decoration: fieldDec('0.00', prefix: 'S\$ '),
+              decoration: fieldDec('0.00', prefix: '${Currency.symbol} '),
               onChanged: (_) => setState(() => _err = null),
             ),
 

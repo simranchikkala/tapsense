@@ -7,6 +7,7 @@ import 'package:tapsense/models/category.dart';
 import 'package:tapsense/models/transaction.dart';
 import 'package:tapsense/services/transaction_service.dart';
 import 'package:tapsense/services/ai_service.dart';
+import 'package:tapsense/services/currency_service.dart';
 
 class InsightsScreen extends StatefulWidget {
   const InsightsScreen({super.key});
@@ -134,7 +135,7 @@ class _InsightsScreenState extends State<InsightsScreen> {
                             style: TextStyle(
                                 color: textS, fontSize: 13)),
                         const SizedBox(height: 6),
-                        Text('S\$ ${_weekSpend.toStringAsFixed(2)}',
+                        Text(Currency.format(_weekSpend, space: true),
                             style: TextStyle(
                                 color: textP,
                                 fontSize: 32,
@@ -181,7 +182,7 @@ class _InsightsScreenState extends State<InsightsScreen> {
                                   getTooltipColor: (_) => surface,
                                   getTooltipItem: (g, gi, rod, ri) =>
                                       BarTooltipItem(
-                                          'S\$ ${rod.toY.toStringAsFixed(2)}',
+                                          Currency.format(rod.toY, space: true),
                                           TextStyle(
                                               color: kAccent,
                                               fontWeight: FontWeight.w700,
@@ -404,7 +405,7 @@ class _InsightsScreenState extends State<InsightsScreen> {
                               style: TextStyle(
                                   color: textS, fontSize: 12)),
                           const SizedBox(width: 12),
-                          Text('S\$ ${e.value.toStringAsFixed(2)}',
+                          Text(Currency.format(e.value, space: true),
                               style: TextStyle(
                                   color: textP,
                                   fontSize: 13,

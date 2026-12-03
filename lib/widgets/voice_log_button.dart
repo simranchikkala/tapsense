@@ -40,7 +40,14 @@ class VoiceLogButton extends StatelessWidget {
         child: CircularProgressIndicator(color: kOrange),
       ),
     );
-    final spend = await AiService.parseSpend(transcript);
+    VoiceSpend spend;
+    try {
+      spend = await AiService.parseSpend(transcript)
+          .timeout(const Duration(seconds: 25));
+    } catch (e, st) {
+      dlogError('VOICE', e, st);
+      spend = VoiceSpend.basic(transcript);
+    }
     if (!context.mounted) return;
     Navigator.of(context, rootNavigator: true).pop(); // close spinner
 
@@ -105,6 +112,10 @@ class _VoiceSheetState extends State<_VoiceSheet> {
   Future<void> _init() async {
     try {
       final ok = await _speech.initialize(
+        // Use the phone's own microphone even when Bluetooth is on.
+        // Without this the plugin tries Bluetooth headset audio, which fails
+        // (or hears silence) when Bluetooth is on.
+        options: [SpeechToText.androidNoBluetooth],
         onError: _onError,
         onStatus: (s) {
           dlog('VOICE', 'status: $s');
@@ -147,16 +158,26 @@ class _VoiceSheetState extends State<_VoiceSheet> {
       _error = null;
       _listening = true;
     });
-    await _speech.listen(
+    try {
+      await _speech.listen(
       onResult: _onResult,
       listenOptions: SpeechListenOptions(
-        listenFor: const Duration(seconds: 20),
-        pauseFor: const Duration(seconds: 4),
+        listenFor: const Duration(seconds: 60),
+        pauseFor: const Duration(seconds: 8),
         partialResults: true,
         listenMode: ListenMode.dictation,
-        cancelOnError: true,
+        cancelOnError: false,
       ),
     );
+    } catch (e, st) {
+      dlogError('VOICE', e, st);
+      if (mounted) {
+        setState(() {
+          _listening = false;
+          _error = 'Could not start listening. Tap the mic to try again.';
+        });
+      }
+    }
   }
 
   void _onResult(SpeechRecognitionResult r) {

@@ -19,6 +19,7 @@ import 'package:tapsense/models/category.dart';
 import 'package:tapsense/config/env.dart';
 import 'package:tapsense/services/debug_log.dart';
 import 'package:tapsense/services/ai_consent.dart';
+import 'package:tapsense/services/currency_service.dart';
 
 /// Result of parsing a voice log.
 class VoiceSpend {
@@ -41,7 +42,7 @@ class VoiceSpend {
   /// Short text for the "Voice log recorded" notification.
   String get summary {
     final parts = <String>[
-      if (amount != null) 'S\$${amount!.toStringAsFixed(2)}',
+      if (amount != null) Currency.format(amount!),
       if (merchant != null) 'at $merchant',
     ];
     return parts.isEmpty ? '"$transcript"' : parts.join(' ');
@@ -158,7 +159,7 @@ class AiService {
 
     final catSummary = sorted
         .take(5)
-        .map((e) => '${e.key}: S\$ ${e.value.toStringAsFixed(2)}')
+        .map((e) => '${e.key}: ${Currency.format(e.value, space: true)}')
         .join(', ');
 
     return '''
@@ -166,7 +167,7 @@ You are a personal finance assistant. Summarise the following week of spending
 in 3-4 friendly, practical sentences. Mention the biggest category, any patterns,
 and one actionable tip. Keep it under 120 words.
 
-Total spent: S\$ ${total.toStringAsFixed(2)}
+Total spent: ${Currency.format(total, space: true)}
 Transactions: ${txs.length}
 By category: $catSummary
 ''';
@@ -301,7 +302,7 @@ Reply with JSON only, using exactly these keys:
 {"amount": number or null, "merchant": string or null, "category_id": string, "payment_mode": string or null}
 
 Rules:
-- amount: the price in Singapore dollars as a positive number ("six fifty" = 6.5). null if no amount was said.
+- amount: the price in ${Currency.option.name} (${Currency.code.value}) as a positive number ("six fifty" = 6.5). null if no amount was said.
 - merchant: the shop, stall or person paid, if mentioned. null otherwise.
 - category_id: one of these ids: $cats. Use "other" if unsure.
 - payment_mode: one of manual, sgqr, nfc, card, cash, other — only if the user said how they paid
@@ -334,7 +335,7 @@ Reply with JSON only, using exactly these keys:
 
 Rules:
 - transcript: what was said, word for word. Empty string if nothing intelligible was said.
-- amount: the price in Singapore dollars as a positive number ("six fifty" = 6.5). null if no amount was said.
+- amount: the price in ${Currency.option.name} (${Currency.code.value}) as a positive number ("six fifty" = 6.5). null if no amount was said.
 - merchant: the shop, stall or person paid, if mentioned. null otherwise.
 - category_id: one of these ids: $cats. Use "other" if unsure.
 - payment_mode: one of manual, sgqr, nfc, card, cash, other — only if the user said how they paid
@@ -455,23 +456,23 @@ Rules:
 
     parts.add(
         'This week you made $txCount purchase${txCount == 1 ? '' : 's'}, '
-        'spending a total of S\$ ${total.toStringAsFixed(2)}.');
+        'spending a total of ${Currency.format(total, space: true)}.');
 
     if (top != null) {
       final pct = total > 0 ? (top.value / total * 100).toStringAsFixed(0) : '0';
       parts.add('Your biggest category was ${top.key} at '
-          'S\$ ${top.value.toStringAsFixed(2)} ($pct% of total spend).');
+          '${Currency.format(top.value, space: true)} ($pct% of total spend).');
     }
 
     if (income > 0) {
-      parts.add('You received S\$ ${income.toStringAsFixed(2)} in income '
+      parts.add('You received ${Currency.format(income, space: true)} in income '
           'this week.');
     }
 
     if (sorted.length >= 2) {
       final second = sorted[1];
       parts.add('${second.key} was your second-highest category '
-          '(S\$ ${second.value.toStringAsFixed(2)}) — '
+          '(${Currency.format(second.value, space: true)}) — '
           'worth keeping an eye on.');
     } else {
       parts.add('Keep logging consistently to unlock deeper spending insights '

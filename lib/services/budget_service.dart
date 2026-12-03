@@ -16,6 +16,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:tapsense/app/theme.dart';
 import 'package:tapsense/services/bluetooth_service.dart';
 import 'package:tapsense/services/transaction_service.dart';
+import 'package:tapsense/services/currency_service.dart';
 
 class BudgetCheckResult {
   final String categoryId;
@@ -136,14 +137,14 @@ class BudgetService {
 
       if (result.overBudget) {
         pushTitle  = '⚠ Over ${_catLabel(categoryId)} budget!';
-        pushBody   = 'S\$${result.spent.toStringAsFixed(0)} spent of '
-                     'S\$${result.cap.toStringAsFixed(0)} cap';
+        pushBody   = '${Currency.format(result.spent, decimals: 0)} spent of '
+                     '${Currency.format(result.cap, decimals: 0)} cap';
         bannerColor = kError;
         bannerIcon  = Icons.warning_amber_rounded;
       } else if (result.nearBudget) {
         final pct = (result.fraction * 100).round();
         pushTitle  = '$pct% of ${_catLabel(categoryId)} budget used';
-        pushBody   = 'S\$${(result.cap - result.spent).toStringAsFixed(0)} '
+        pushBody   = '${Currency.format(result.cap - result.spent, decimals: 0)} '
                      'remaining this month';
         bannerColor = kWarning;
         bannerIcon  = Icons.info_outline;

@@ -14,6 +14,7 @@ import 'package:intl/intl.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:tapsense/app/theme.dart';
 import 'package:tapsense/models/category.dart';
+import 'package:tapsense/services/currency_service.dart';
 
 // ─── model ───────────────────────────────────────────────────────────────────
 
@@ -346,7 +347,7 @@ class _GoalCard extends StatelessWidget {
     final textP   = dark ? kTextPrimary   : kTextPrimaryLight;
     final textS   = dark ? kTextSecondary : kTextSecondaryLight;
     final textM   = dark ? kTextMuted     : kTextMutedLight;
-    final fmt     = NumberFormat.currency(symbol: 'S\$', decimalDigits: 2);
+    final fmt     = NumberFormat.currency(symbol: Currency.symbol, decimalDigits: Currency.decimals);
 
     // For spend-limit goals: achieved = went OVER (bad), so flip colour
     final isSpendGoal = goal.type == GoalType.monthly ||
@@ -558,7 +559,7 @@ class _GoalCard extends StatelessWidget {
               const TextInputType.numberWithOptions(decimal: true),
           style: TextStyle(color: textP),
           decoration: InputDecoration(
-            prefixText: 'S\$ ',
+            prefixText: '${Currency.symbol} ',
             prefixStyle: TextStyle(color: textM),
             hintText: '0.00',
             hintStyle: TextStyle(color: textM),
@@ -835,7 +836,7 @@ class _AddGoalSheetState extends State<_AddGoalSheet> {
               ],
 
               // Target amount
-              Text('Target amount (S\$)',
+              Text('Target amount (${Currency.symbol})',
                   style: TextStyle(
                       color: textM, fontSize: 11,
                       fontWeight: FontWeight.w600)),

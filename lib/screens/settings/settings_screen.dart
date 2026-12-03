@@ -8,34 +8,13 @@ import 'package:tapsense/app/theme.dart';
 import 'package:tapsense/services/auth_service.dart';
 import 'package:tapsense/services/account_service.dart';
 import 'package:tapsense/services/ai_consent.dart';
+import 'package:tapsense/services/currency_service.dart';
 import 'package:tapsense/widgets/rename_wallet_dialog.dart';
 import 'package:tapsense/widgets/battery_badge.dart';
 import 'package:tapsense/services/payment_apps.dart';
 import 'package:tapsense/services/bluetooth_service.dart';
 
-// ── Currency list ─────────────────────────────────────────────────────────────
-class CurrencyOption {
-  final String code;
-  final String symbol;
-  final String name;
-  const CurrencyOption(this.code, this.symbol, this.name);
-}
-
-const kCurrencies = [
-  CurrencyOption('SGD', 'S\$', 'Singapore Dollar'),
-  CurrencyOption('USD', '\$',  'US Dollar'),
-  CurrencyOption('EUR', '€',   'Euro'),
-  CurrencyOption('GBP', '£',   'British Pound'),
-  CurrencyOption('INR', '₹',   'Indian Rupee'),
-  CurrencyOption('MYR', 'RM',  'Malaysian Ringgit'),
-  CurrencyOption('IDR', 'Rp',  'Indonesian Rupiah'),
-  CurrencyOption('THB', '฿',   'Thai Baht'),
-  CurrencyOption('PHP', '₱',   'Philippine Peso'),
-  CurrencyOption('AUD', 'A\$', 'Australian Dollar'),
-  CurrencyOption('JPY', '¥',   'Japanese Yen'),
-  CurrencyOption('CNY', '¥',   'Chinese Yuan'),
-  CurrencyOption('HKD', 'HK\$','Hong Kong Dollar'),
-];
+export 'package:tapsense/services/currency_service.dart' show CurrencyOption, kCurrencies;
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -177,6 +156,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         'budget':   int.tryParse(_budgetCtrl.text) ?? 0,
         'currency': _currency,
       }).eq('id', userId);
+      await Currency.set(_currency);
 
       await Supabase.instance.client
           .from('categories').delete().eq('user_id', userId);

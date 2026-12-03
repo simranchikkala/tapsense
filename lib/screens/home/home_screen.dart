@@ -22,6 +22,7 @@ import 'package:tapsense/services/voice_drafts.dart';
 import 'package:tapsense/widgets/battery_badge.dart';
 import 'package:tapsense/widgets/voice_log_button.dart';
 import 'package:tapsense/services/ai_consent.dart';
+import 'package:tapsense/services/currency_service.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -35,7 +36,6 @@ class _HomeScreenState extends State<HomeScreen> {
   int    _todayCount = 0;
   bool   _loading    = true;
   String _userName   = '';
-  String _currencyCode = 'SGD';
 
   // Budget warnings — full results for over-cap and near-cap categories this month
   List<BudgetCheckResult> _overBudgetResults  = [];
@@ -79,10 +79,10 @@ class _HomeScreenState extends State<HomeScreen> {
             backgroundColor: kAccent,
             duration: const Duration(seconds: 2),
           ));
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) AiConsent.askIfNeeded(context);
-            });
       }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) AiConsent.askIfNeeded(context);
     });
   }
 
@@ -112,7 +112,7 @@ class _HomeScreenState extends State<HomeScreen> {
           .select('currency, name')
           .eq('id', userId)
           .single();
-      _currencyCode = profile['currency'] ?? 'SGD';
+      await Currency.set((profile['currency'] as String?) ?? 'SGD');
       final profileName = (profile['name'] as String?)?.trim();
       if (profileName != null && profileName.isNotEmpty) {
         _userName = profileName;
@@ -175,7 +175,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final textP   = dark ? kTextPrimary   : kTextPrimaryLight;
     final textS   = dark ? kTextSecondary : kTextSecondaryLight;
     final textM   = dark ? kTextMuted     : kTextMutedLight;
-    final fmt     = NumberFormat.currency(symbol: 'S\$', decimalDigits: 2);
+    final fmt     = NumberFormat.currency(symbol: Currency.symbol, decimalDigits: Currency.decimals);
 
     showModalBottomSheet(
       context: context,
@@ -287,7 +287,7 @@ class _HomeScreenState extends State<HomeScreen> {
     final textP   = dark ? kTextPrimary   : kTextPrimaryLight;
     final textS   = dark ? kTextSecondary : kTextSecondaryLight;
     final textM   = dark ? kTextMuted     : kTextMutedLight;
-    final fmt     = NumberFormat.currency(symbol: 'S\$', decimalDigits: 2);
+    final fmt     = NumberFormat.currency(symbol: Currency.symbol, decimalDigits: Currency.decimals);
 
     showModalBottomSheet(
       context: context,
@@ -391,16 +391,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  String _symbol(String code) {
-    const map = {
-      'SGD': 'S\$', 'USD': '\$',  'EUR': '€',  'GBP': '£',
-      'INR': '₹',   'MYR': 'RM',  'IDR': 'Rp', 'THB': '฿',
-      'PHP': '₱',   'AUD': 'A\$', 'JPY': '¥',  'CNY': '¥',
-      'HKD': 'HK\$',
-    };
-    return map[code] ?? code;
-  }
-
   @override
   Widget build(BuildContext context) {
     final dark    = Theme.of(context).brightness == Brightness.dark;
@@ -492,7 +482,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           style: TextStyle(color: textS, fontSize: 13)),
                         const SizedBox(height: 8),
                         Text(
-                          '${_symbol(_currencyCode)} ${_todayTotal.toStringAsFixed(2)}',
+                          Currency.format(_todayTotal, space: true),
                           style: TextStyle(
                             color: textP, fontSize: 36,
                             fontWeight: FontWeight.w800, letterSpacing: -1),
@@ -669,7 +659,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     )
                   else
                     ...(_recent.take(10).map((tx) =>
-                        _TxTile(tx: tx, symbol: _symbol(_currencyCode)))),
+                        _TxTile(tx: tx))),
                 ],
               ),
       ),
@@ -837,8 +827,7 @@ class _VoiceDraftsCard extends StatelessWidget {
 
 class _TxTile extends StatelessWidget {
   final Transaction tx;
-  final String symbol;
-  const _TxTile({required this.tx, required this.symbol});
+  const _TxTile({required this.tx});
 
   @override
   Widget build(BuildContext context) {
@@ -861,8 +850,8 @@ class _TxTile extends StatelessWidget {
         ? (dark ? kSuccess : kSuccessLight)
         : (dark ? kError   : kErrorLight);
     final amtLabel     = isPositive
-        ? '+$symbol ${displayAmt.toStringAsFixed(2)}'
-        : '-$symbol ${displayAmt.abs().toStringAsFixed(2)}';
+        ? '+${Currency.format(displayAmt, space: true)}'
+        : '-${Currency.format(displayAmt.abs(), space: true)}';
 
     final label = (tx.merchantName?.isNotEmpty == true)
         ? tx.merchantName!
