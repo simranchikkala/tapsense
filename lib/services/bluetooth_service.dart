@@ -158,10 +158,13 @@ class WalletBluetooth {
   // ── Pairing-list helpers ───────────────────────────────────────────────────
 
   /// True if the device looks like a TapSense wallet (name or service UUID).
-  static bool isLikelyWallet(ScanResult r) =>
-      r.advertisementData.serviceUuids.contains(_serviceGuid) ||
-      r.advertisementData.advName == advertisedName ||
-      r.device.platformName == advertisedName;
+  /// Only TapSense wallets: advertised as "ESP32S3-Sensor" (firmware v1) or
+  /// any name starting with "TapSense" (for a later firmware rename).
+  static bool isLikelyWallet(ScanResult r) {
+    final names = [r.advertisementData.advName, r.device.platformName];
+    return names.any((n) =>
+        n == advertisedName || n.toLowerCase().startsWith('tapsense'));
+  }
 
   /// Best available name. iOS often reports empty names for nearby devices.
   static String displayName(ScanResult r) {
@@ -175,9 +178,11 @@ class WalletBluetooth {
 
   // ── Scan ───────────────────────────────────────────────────────────────────
 
+  /// Nearby TapSense wallets only (other Bluetooth devices are hidden).
   Stream<List<ScanResult>> scan() {
     unawaited(_startScan());
-    return FlutterBluePlus.scanResults;
+    return FlutterBluePlus.scanResults
+        .map((list) => list.where(isLikelyWallet).toList());
   }
 
   Future<void> _startScan() async {
@@ -239,6 +244,7 @@ class WalletBluetooth {
       _autoReconnect = true;
       _attach(device);
       dlog('BLE', 'connecting to ${device.remoteId.str}');
+      // (TapSense wallets only — anything else is disconnected in _doSetup.)
       await device.connect(timeout: const Duration(seconds: 10));
       return await _setup(device);
     } catch (e, st) {
@@ -354,8 +360,13 @@ class WalletBluetooth {
 
       final found = await _discoverServices(device);
       if (!found) {
-        dlog('BLE', 'connected, but the wallet UART service was not found');
-        return true; // still "connected" for the pairing screen's purposes
+        // Not a TapSense wallet → don't stay connected or remember it.
+        dlog('BLE', 'not a TapSense wallet (UART service missing) — disconnecting');
+        _autoReconnect = false;
+        try {
+          await device.disconnect();
+        } catch (_) {}
+        return false;
       }
 
       await _saveWalletId(device.remoteId.str);
