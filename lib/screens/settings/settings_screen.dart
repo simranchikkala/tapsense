@@ -745,6 +745,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                   ),
+                  const SizedBox(height: 10),
+                  Container(
+                    decoration: BoxDecoration(
+                      color: surface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: border),
+                    ),
+                    child: ValueListenableBuilder<Set<String>>(
+                      valueListenable: PaymentApps.favourites,
+                      builder: (context, favs, _) => ListTile(
+                        leading: Icon(Icons.star_outline_rounded,
+                            color: kAccent),
+                        title: Text('Payment apps you use',
+                            style: TextStyle(color: textP, fontSize: 14,
+                                fontWeight: FontWeight.w500)),
+                        subtitle: Text(
+                            favs.isEmpty
+                                ? 'Not set: Pay with… lists all bank apps'
+                                : '${favs.length} app${favs.length == 1 ? '' : 's'} '
+                                  'shown in Pay with…',
+                            style: TextStyle(color: textM, fontSize: 12)),
+                        trailing: Icon(Icons.chevron_right, color: textM),
+                        onTap: () => showFavouritePaymentAppsPicker(context),
+                      ),
+                    ),
+                  ),
                 ],
 
                 // QR payment detection setup (wallet scan pose + payment app)

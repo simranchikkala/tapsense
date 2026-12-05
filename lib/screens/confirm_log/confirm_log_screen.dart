@@ -12,7 +12,6 @@ import 'package:intl/intl.dart';
 import 'package:tapsense/app/theme.dart';
 import 'package:tapsense/models/category.dart';
 import 'package:tapsense/models/transaction.dart';
-import 'package:tapsense/services/app_notifications.dart';
 import 'package:tapsense/services/budget_service.dart';
 import 'package:tapsense/services/currency_service.dart';
 import 'package:tapsense/services/payment_apps.dart';
@@ -206,20 +205,7 @@ class _ConfirmLogScreenState extends State<ConfirmLogScreen> {
         );
       }
 
-      // ── "Category over budget" notification (Wallet Activity → Notifications)
-      try {
-        final r = await BudgetService.checkCategory(
-          userId:     userId,
-          categoryId: _categoryId,
-        );
-        if (r != null && r.overBudget) {
-          await AppNotifications.categoryOverBudget(
-            BudgetService.catLabel(_categoryId),
-            spent: r.spent,
-            cap:   r.cap,
-          );
-        }
-      } catch (_) {}
+      // (Near / over budget alerts are sent by BudgetService above.)
 
       // QR spend logged → open the bank / payment app to pay (Android).
       if (_rawQr != null && mounted) {

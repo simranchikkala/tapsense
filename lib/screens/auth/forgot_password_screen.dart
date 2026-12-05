@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:tapsense/app/theme.dart';
+import 'package:tapsense/widgets/password_rules.dart';
 
 class ForgotPasswordScreen extends StatefulWidget {
   const ForgotPasswordScreen({super.key});
@@ -58,8 +59,8 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       setState(() => _err = 'Enter the code from the email');
       return;
     }
-    if (pass.length < 6) {
-      setState(() => _err = 'Password must be at least 6 characters');
+    if (!PasswordRules.isValid(pass)) {
+      setState(() => _err = PasswordRules.summary);
       return;
     }
     if (pass != _pass2Ctrl.text) {
@@ -102,7 +103,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
       return 'Choose a password different from your old one.';
     }
     if (m.contains('weak') || m.contains('characters')) {
-      return 'Choose a stronger password.';
+      return PasswordRules.summary;
     }
     return msg;
   }
@@ -189,9 +190,12 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                 controller: _passCtrl,
                 obscureText: _hidePass,
                 autofillHints: const [AutofillHints.newPassword],
+                onChanged: (_) => setState(() {}),
                 style: TextStyle(color: textP),
-                decoration: dec('At least 6 characters', suffix: eye),
+                decoration: dec('At least ${PasswordRules.minLength} characters',
+                    suffix: eye),
               ),
+              PasswordChecklist(password: _passCtrl.text),
               label('Confirm new password'),
               TextField(
                 controller: _pass2Ctrl,

@@ -2,9 +2,10 @@
 //
 // In-app notifications for TapSense.
 // Each call:
-//   1. saves a row to Supabase `wallet_notifications` (shown in Wallet Activity → Notifications)
-//   2. shows the in-app banner at the top of the screen
-//   3. bumps [changes] so open screens refresh
+//   1. posts a phone notification (shade / lock screen), app open or not
+//   2. shows the in-app banner at the top of the screen when the app is open
+//   3. saves a row to Supabase `wallet_notifications` (Wallet Activity → Notifications)
+//   4. bumps [changes] so open screens refresh
 //
 // Device taps are recorded automatically by WalletActivity.
 
@@ -31,9 +32,10 @@ class AppNotifications {
     String? route,
   }) async {
     dlog('NOTIF', body.isEmpty ? title : '$title — $body');
-    if (LocalNotifications.appInBackground) {
-      await LocalNotifications.show(title, body, route: route ?? '/wallet-events');
-    } else if (showBanner) {
+    // Always post a phone notification (notification shade / lock screen),
+    // whether TapSense is open or not. The in-app banner is extra.
+    await LocalNotifications.show(title, body, route: route ?? '/wallet-events');
+    if (!LocalNotifications.appInBackground && showBanner) {
       // A banner problem must never stop saving the notification / buzzing.
       try {
         FcmService.showBanner(title, body: body);
@@ -90,6 +92,11 @@ class AppNotifications {
             '${Currency.format(cap)} used.',
         showBanner: showBanner,
       );
+
+  /// Near / over a category budget or the monthly budget.
+  /// BudgetService shows its own coloured in-app banner, so no banner here.
+  static Future<void> budgetAlert(String title, String body) =>
+      notify(title, body: body, showBanner: false, route: '/insights');
 
   static Future<void> walletBatteryLow(int pct) => notify(
         'Wallet battery low',

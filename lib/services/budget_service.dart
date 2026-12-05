@@ -1,22 +1,23 @@
 // lib/services/budget_service.dart
 //
-// Checks category / monthly budget caps after every transaction save.
-// Also wires the BLE buzz level, in-app banner, and background push notification.
-//
-// Usage (call from confirm_log_screen.dart after Supabase insert):
-//
-//   await BudgetService.checkAndNotify(
-//     context: context,
-//     userId:  _userId,
-//     categoryId: tx.categoryId,
-//   );
+// Budget checks after every saved spend:
+//   • Category: a "Category cap" goal, else the category budget typed in
+//     Settings → Categories.
+//   • Month: a "Monthly limit" goal, else the Monthly Budget in Settings → Profile.
+// Near (> 80 %) or over → wallet buzz, coloured in-app banner and a phone
+// notification. Each alert is sent once per level per month (near, then over),
+// so you aren't notified on every single spend.
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:tapsense/app/theme.dart';
+import 'package:tapsense/models/category.dart';
+import 'package:tapsense/services/app_notifications.dart';
 import 'package:tapsense/services/bluetooth_service.dart';
-import 'package:tapsense/services/transaction_service.dart';
 import 'package:tapsense/services/currency_service.dart';
+import 'package:tapsense/services/debug_log.dart';
+import 'package:tapsense/services/transaction_service.dart';
 
 class BudgetCheckResult {
   final String categoryId;
@@ -34,168 +35,198 @@ class BudgetCheckResult {
     required this.overBudget,
     required this.nearBudget,
   });
+
+  factory BudgetCheckResult.of(String id, double cap, double spent) {
+    final fraction = cap <= 0 ? 0.0 : spent / cap;
+    return BudgetCheckResult(
+      categoryId: id,
+      cap: cap,
+      spent: spent,
+      fraction: fraction,
+      overBudget: spent > cap,
+      nearBudget: fraction > 0.80 && spent <= cap,
+    );
+  }
 }
 
 class BudgetService {
   BudgetService._();
 
-  // ── Core check ──────────────────────────────────────────────────────────────
+  /// Id used for the whole-month result.
+  static const monthlyId = 'monthly';
 
-  /// Returns null if no budget goal exists for this category/month.
-  /// Checks category-specific goals first, then falls back to total monthly goal.
+  static String get _month {
+    final now = DateTime.now();
+    return '${now.year}-${now.month.toString().padLeft(2, '0')}';
+  }
+
+  static Future<List<Map<String, dynamic>>> _goals(String userId) async {
+    final goals = await Supabase.instance.client
+        .from('goals')
+        .select()
+        .eq('user_id', userId)
+        .eq('month', _month);
+    return List<Map<String, dynamic>>.from(goals as List);
+  }
+
+  static double _goalTarget(Map<String, dynamic> g) =>
+      (g['target'] as num?)?.toDouble() ??
+      (g['target_amount'] as num?)?.toDouble() ??
+      0;
+
+  /// Settings → Categories budget for this category id (0 if none).
+  /// Settings stores names ("Food"), the app stores ids ("food").
+  static Future<double> _settingsCategoryBudget(
+      String userId, String categoryId) async {
+    final rows = await Supabase.instance.client
+        .from('categories')
+        .select('name, budget')
+        .eq('user_id', userId);
+    final cat = kCategories.where((c) => c.id == categoryId).toList();
+    final names = <String>{
+      categoryId.toLowerCase(),
+      if (cat.isNotEmpty) cat.first.name.toLowerCase(),
+    };
+    for (final r in (rows as List)) {
+      final name = (r['name'] as String? ?? '').trim().toLowerCase();
+      if (name.isEmpty) continue;
+      final match = names.contains(name) ||
+          names.any((n) => n.startsWith(name) || name.startsWith(n));
+      if (match) return (r['budget'] as num?)?.toDouble() ?? 0;
+    }
+    return 0;
+  }
+
+  // ── Core checks ─────────────────────────────────────────────────────────────
+
+  /// This category's budget this month, or null if it has none.
+  /// Falls back to a "Monthly limit" goal (as before) so Home's warning pills
+  /// keep working for people who use goals.
   static Future<BudgetCheckResult?> checkCategory({
     required String userId,
     required String categoryId,
   }) async {
-    final sb    = Supabase.instance.client;
-    final now   = DateTime.now();
-    final month = '${now.year}-${now.month.toString().padLeft(2, '0')}';
+    final goals = await _goals(userId);
+    final spendMap = await TransactionService.monthTotalByCategory(userId);
 
-    // Fetch all goals for this user this month
-    final goals = await sb
-        .from('goals')
-        .select()
-        .eq('user_id', userId)
-        .eq('month', month);
-
-    final list = List<Map<String, dynamic>>.from(goals as List);
-
-    // 1. Try to find a category-specific cap
-    final catGoal = list.firstWhere(
+    final catGoal = goals.firstWhere(
       (g) =>
           (g['type'] as String?) == 'category' &&
           (g['category'] as String?)?.toLowerCase() == categoryId.toLowerCase(),
       orElse: () => <String, dynamic>{},
     );
+    var cap = catGoal.isNotEmpty ? _goalTarget(catGoal) : 0.0;
+    if (cap <= 0) cap = await _settingsCategoryBudget(userId, categoryId);
+    if (cap > 0) {
+      return BudgetCheckResult.of(categoryId, cap, spendMap[categoryId] ?? 0.0);
+    }
 
-    // 2. Fall back to a monthly total cap
-    final monthGoal = list.firstWhere(
+    final monthGoal = goals.firstWhere(
       (g) => (g['type'] as String?) == 'monthly',
       orElse: () => <String, dynamic>{},
     );
+    final monthCap = monthGoal.isNotEmpty ? _goalTarget(monthGoal) : 0.0;
+    if (monthCap <= 0) return null;
+    final total = spendMap.values.fold(0.0, (s, v) => s + v);
+    return BudgetCheckResult.of(categoryId, monthCap, total);
+  }
 
-    final chosenGoal = catGoal.isNotEmpty ? catGoal : monthGoal;
-    if (chosenGoal.isEmpty) return null;
-
-    final cap = (chosenGoal['target'] as num?)?.toDouble() ?? 0;
-    if (cap <= 0) return null;
-
-    // Get actual month spend
-    final spendMap = await TransactionService.monthTotalByCategory(userId);
-
-    final double spent;
-    if (catGoal.isNotEmpty) {
-      // Category goal → spend for that category
-      spent = spendMap[categoryId] ?? 0.0;
-    } else {
-      // Monthly total goal → sum all categories
-      spent = spendMap.values.fold(0.0, (s, v) => s + v);
-    }
-
-    final fraction = spent / cap;
-
-    return BudgetCheckResult(
-      categoryId: categoryId,
-      cap:        cap,
-      spent:      spent,
-      fraction:   fraction,
-      overBudget: spent > cap,
-      nearBudget: fraction > 0.80 && spent <= cap,
+  /// The whole month: a "Monthly limit" goal, else Settings → Monthly Budget.
+  static Future<BudgetCheckResult?> checkMonthly({required String userId}) async {
+    final goals = await _goals(userId);
+    final monthGoal = goals.firstWhere(
+      (g) => (g['type'] as String?) == 'monthly',
+      orElse: () => <String, dynamic>{},
     );
+    var cap = monthGoal.isNotEmpty ? _goalTarget(monthGoal) : 0.0;
+    if (cap <= 0) {
+      final profile = await Supabase.instance.client
+          .from('profiles')
+          .select('budget')
+          .eq('id', userId)
+          .maybeSingle();
+      cap = (profile?['budget'] as num?)?.toDouble() ?? 0;
+    }
+    if (cap <= 0) return null;
+    final spendMap = await TransactionService.monthTotalByCategory(userId);
+    final total = spendMap.values.fold(0.0, (s, v) => s + v);
+    return BudgetCheckResult.of(monthlyId, cap, total);
   }
 
   // ── Combined check + notify ────────────────────────────────────────────────
 
-  /// Call after a transaction is saved.
-  /// Triggers BLE buzz + shows in-app banner + sends background push when
-  /// over / near limit.
+  /// Call after a transaction is saved: buzz, banner, phone notification.
   static Future<void> checkAndNotify({
     required BuildContext context,
     required String userId,
     required String categoryId,
   }) async {
     try {
-      final result = await checkCategory(
-        userId: userId,
-        categoryId: categoryId,
-      );
+      final results = <BudgetCheckResult>[];
+      final cat = await checkCategory(userId: userId, categoryId: categoryId);
+      if (cat != null) results.add(cat);
+      final month = await checkMonthly(userId: userId);
+      if (month != null) results.add(month);
 
-      if (result == null) {
-        // No cap configured — normal confirm buzz
+      // Buzz by the most-used budget (normal if none set)
+      final worst = results.isEmpty
+          ? 0.0
+          : results.map((r) => r.fraction).reduce((a, b) => a > b ? a : b);
+      if (results.isEmpty) {
         await walletBluetooth.sendBuzzLevel(WalletBluetooth.kBuzzNormal);
-        return;
-      }
-
-      // ── BLE buzz ─────────────────────────────────────────────────────────
-      await walletBluetooth.sendBuzzForBudget(result.fraction);
-
-      // ── Build alert strings ───────────────────────────────────────────────
-      final String pushTitle;
-      final String pushBody;
-      final Color  bannerColor;
-      final IconData bannerIcon;
-
-      if (result.overBudget) {
-        pushTitle  = '⚠ Over ${_catLabel(categoryId)} budget!';
-        pushBody   = '${Currency.format(result.spent, decimals: 0)} spent of '
-                     '${Currency.format(result.cap, decimals: 0)} cap';
-        bannerColor = kError;
-        bannerIcon  = Icons.warning_amber_rounded;
-      } else if (result.nearBudget) {
-        final pct = (result.fraction * 100).round();
-        pushTitle  = '$pct% of ${_catLabel(categoryId)} budget used';
-        pushBody   = '${Currency.format(result.cap - result.spent, decimals: 0)} '
-                     'remaining this month';
-        bannerColor = kWarning;
-        bannerIcon  = Icons.info_outline;
       } else {
-        return; // under 80% — no alert needed
+        await walletBluetooth.sendBuzzForBudget(worst);
       }
 
-      // ── In-app banner (when app is in foreground) ─────────────────────────
-      if (context.mounted) {
-        _showBanner(
-          context:  context,
-          message:  '$pushTitle — $pushBody',
-          color:    bannerColor,
-          icon:     bannerIcon,
-        );
+      for (final r in results) {
+        if (!r.overBudget && !r.nearBudget) continue;
+        final level = r.overBudget ? 2 : 1;
+        if (!await _firstTimeAtLevel(r.categoryId, level)) continue;
+
+        final name = r.categoryId == monthlyId
+            ? 'monthly'
+            : _catLabel(r.categoryId);
+        final String title;
+        final String body;
+        if (r.overBudget) {
+          title = '⚠ Over your $name budget';
+          body = '${Currency.format(r.spent, decimals: 0)} spent of '
+              '${Currency.format(r.cap, decimals: 0)} this month';
+        } else {
+          final pct = (r.fraction * 100).round();
+          title = '$pct% of your $name budget used';
+          body = '${Currency.format(r.cap - r.spent, decimals: 0)} left this month';
+        }
+        dlog('BUDGET', '$title — $body');
+
+        if (context.mounted) {
+          _showBanner(
+            context: context,
+            message: '$title — $body',
+            color: r.overBudget ? kError : kWarning,
+            icon: r.overBudget
+                ? Icons.warning_amber_rounded
+                : Icons.info_outline,
+          );
+        }
+        await AppNotifications.budgetAlert(title, body);
       }
-
-      // ── Background push via Supabase Edge Function ────────────────────────
-      // Fires even when app is foregrounded — FCM will suppress the system
-      // notification if the app is open (foreground handler handles it there).
-      debugPrint('[Budget] triggering push: over=${ result.overBudget} near=${result.nearBudget} cat=$categoryId');
-      _sendPush(userId: userId, title: pushTitle, body: pushBody);
-
-    } catch (_) {
-      // Budget check is non-fatal; transaction already saved.
+    } catch (e, st) {
+      // Budget check is non-fatal; the transaction is already saved.
+      dlogError('BUDGET', e, st);
     }
   }
 
-  // ── Push via Edge Function ─────────────────────────────────────────────────
-
-  /// Calls the `send-budget-notification` Supabase Edge Function.
-  /// Fire-and-forget — failures are swallowed so the UX isn't affected.
-  static Future<void> _sendPush({
-    required String userId,
-    required String title,
-    required String body,
-  }) async {
+  /// True the first time this budget reaches [level] (1 near, 2 over) this
+  /// month; false if already alerted at that level or higher.
+  static Future<bool> _firstTimeAtLevel(String id, int level) async {
     try {
-      debugPrint('[Budget] _sendPush → invoking edge fn for $userId');
-      final res = await Supabase.instance.client.functions.invoke(
-        'send-budget-notification',
-        body: {
-          'userId': userId,
-          'title':  title,
-          'body':   body,
-        },
-      );
-      debugPrint('[Budget] _sendPush ← status: ${res.status}, data: ${res.data}');
-    } catch (e) {
-      debugPrint('[Budget] _sendPush error: $e');
-    }
+      final prefs = await SharedPreferences.getInstance();
+      final key = 'budget_alert_${_month}_$id';
+      if ((prefs.getInt(key) ?? 0) >= level) return false;
+      await prefs.setInt(key, level);
+    } catch (_) {}
+    return true;
   }
 
   // ── In-app banner ──────────────────────────────────────────────────────────
@@ -226,17 +257,10 @@ class BudgetService {
   // Exposed publicly so home_screen over-budget sheet can use it
   static String catLabel(String id) => _catLabel(id);
   static String _catLabel(String id) {
-    const labels = {
-      'food':          'Food',
-      'transport':     'Transport',
-      'shopping':      'Shopping',
-      'health':        'Health',
-      'bills':         'Bills',
-      'entertainment': 'Entertainment',
-      'travel':        'Travel',
-      'other':         'Other',
-    };
-    return labels[id] ?? id;
+    for (final c in kCategories) {
+      if (c.id == id) return c.name;
+    }
+    return id.isEmpty ? id : id[0].toUpperCase() + id.substring(1);
   }
 }
 

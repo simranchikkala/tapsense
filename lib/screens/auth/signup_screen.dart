@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:tapsense/app/theme.dart';
 import 'package:tapsense/services/auth_service.dart';
+import 'package:tapsense/widgets/password_rules.dart';
 
 class SignupScreen extends StatefulWidget {
   const SignupScreen({super.key});
@@ -39,8 +40,8 @@ class _SignupScreenState extends State<SignupScreen> {
       setState(() => _error = 'Enter a valid email address');
       return;
     }
-    if (password.length < 6) {
-      setState(() => _error = 'Password must be at least 6 characters');
+    if (!PasswordRules.isValid(password)) {
+      setState(() => _error = PasswordRules.summary);
       return;
     }
 
@@ -67,7 +68,7 @@ class _SignupScreenState extends State<SignupScreen> {
       return 'An account with this email already exists. Sign in instead.';
     }
     if (m.contains('password')) {
-      return 'Choose a stronger password (at least 6 characters).';
+      return PasswordRules.summary;
     }
     if (m.contains('invalid') && m.contains('email')) {
       return 'Enter a valid email address.';
@@ -151,9 +152,10 @@ class _SignupScreenState extends State<SignupScreen> {
                     textInputAction: TextInputAction.done,
                     autofillHints: const [AutofillHints.newPassword],
                     onSubmitted: (_) => _loading ? null : _signup(),
+                    onChanged: (_) => setState(() {}),
                     style: const TextStyle(color: kTextPrimary),
                     decoration: _decoration(
-                      hint: 'At least 6 characters',
+                      hint: 'At least ${PasswordRules.minLength} characters',
                       suffix: IconButton(
                         icon: Icon(
                           _hidePassword
@@ -167,6 +169,7 @@ class _SignupScreenState extends State<SignupScreen> {
                       ),
                     ),
                   ),
+                  PasswordChecklist(password: _passwordCtrl.text),
                   const SizedBox(height: 10),
                   if (_error != null)
                     Text(_error!,
